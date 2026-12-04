@@ -127,10 +127,7 @@ mod tests {
 
     #[test]
     fn heartbeat_timeout() {
-        let mut c = test_conn().with_heartbeat(
-            Duration::from_secs(5),
-            Duration::from_millis(10),
-        );
+        let mut c = test_conn().with_heartbeat(Duration::from_secs(5), Duration::from_millis(10));
         c.on_connected();
         assert!(c.is_alive());
         std::thread::sleep(Duration::from_millis(20));

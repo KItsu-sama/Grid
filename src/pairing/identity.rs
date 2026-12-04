@@ -23,9 +23,61 @@ pub type DeviceId = [u8; 32];
 ///
 /// The DeviceID is derived as SHA256(verifying_key_bytes), following
 /// Syncthing's NewDeviceID pattern (deviceid.go:46-48).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Identity {
     signing: SigningKey,
+}
+
+impl std::fmt::Debug for Identity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Identity")
+            .field("device_id", &hex::encode(self.device_id()))
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Display for Identity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", hex::encode(self.device_id()))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicIdentity {
+    pub device_id: String,
+    pub public_key_hex: String,
+}
+
+impl PublicIdentity {
+    pub fn from_identity(identity: &Identity) -> Self {
+        Self {
+            device_id: hex::encode(identity.device_id()),
+            public_key_hex: hex::encode(identity.public_bytes()),
+        }
+    }
+
+    pub fn verifying_key(&self) -> Result<VerifyingKey, IdentityError> {
+        let public = hex::decode(&self.public_key_hex).map_err(|_| IdentityError::InvalidPublicKey)?;
+        if public.len() != 32 {
+            return Err(IdentityError::InvalidPublicKey);
+        }
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(&public);
+        let key = VerifyingKey::from_bytes(&bytes).map_err(|_| IdentityError::InvalidPublicKey)?;
+        let expected = hex::encode(Sha256::digest(key.as_bytes()));
+        if self.device_id != expected {
+            return Err(IdentityError::DeviceIdMismatch);
+        }
+        Ok(key)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum IdentityError {
+    #[error("invalid public identity key")]
+    InvalidPublicKey,
+    #[error("device identifier does not match public key")]
+    DeviceIdMismatch,
 }
 
 impl Identity {
@@ -61,6 +113,24 @@ impl Identity {
         self.signing.sign(msg)
     }
 
+    /// Rotate the signing key. Returns a statement signed by the OLD key so
+    /// peers can accept the new key.
+    pub fn rotate(&mut self) -> KeyRotation {
+        let new_seed: [u8; 32] = rand::rng().random();
+        let new_signing = SigningKey::from_bytes(&new_seed);
+        let new_pub = new_signing.verifying_key().to_bytes();
+        let new_pub_hex = hex::encode(new_pub);
+        let device_id = hex::encode(self.device_id());
+        let statement = rotation_statement(&device_id, &new_pub_hex);
+        let sig = self.signing.sign(&statement);
+        self.signing = new_signing;
+        KeyRotation {
+            device_id,
+            new_public_key_hex: new_pub_hex,
+            signature_hex: hex::encode(sig.to_bytes()),
+        }
+    }
+
     /// Export the 32-byte secret seed for storage.
     ///
     /// NOTE: Persist via storage/ with 0600 permissions (like Syncthing
@@ -75,6 +145,19 @@ impl Identity {
     }
 }
 
+/// Result of an identity key rotation.
+#[derive(Debug, Clone)]
+pub struct KeyRotation {
+    pub device_id: String,
+    pub new_public_key_hex: String,
+    pub signature_hex: String,
+}
+
+/// Build the canonical rotation statement signed by the old key.
+pub fn rotation_statement(device_id: &str, new_pubkey_hex: &str) -> Vec<u8> {
+    format!("grid-key-rotation:v1:{device_id}:{new_pubkey_hex}").into_bytes()
+}
+
 /// Verify a signature against a public key.
 ///
 /// NOTE: Uses constant-time verification from ed25519-dalek.
@@ -83,19 +166,18 @@ pub fn verify_signature(public_key: &VerifyingKey, msg: &[u8], sig: &Signature) 
 }
 
 impl Serialize for Identity {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        hex::encode(self.to_bytes()).serialize(serializer)
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom(
+            "private identity seed must not be serialized",
+        ))
     }
 }
 
 impl<'de> Deserialize<'de> for Identity {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        let bytes = hex::decode(&s).map_err(serde::de::Error::custom)?;
-        let arr: [u8; 32] = bytes.try_into().map_err(|_| {
-            serde::de::Error::custom("identity seed must be 32 bytes")
-        })?;
-        Ok(Self::from_bytes(&arr))
+    fn deserialize<D: serde::Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
+        Err(serde::de::Error::custom(
+            "private identity seed must be loaded through restricted secret storage",
+        ))
     }
 }
 
@@ -106,6 +188,7 @@ mod tests {
     #[test]
     fn device_id_is_deterministic() {
         let id = Identity::generate();
+        println!("{}",id);
         assert_eq!(id.device_id(), id.device_id());
     }
 
@@ -114,6 +197,9 @@ mod tests {
         let id = Identity::generate();
         let msg = b"hello grid";
         let sig = id.sign(msg);
+        println!("{}",id);
+        println!("{:?}",msg);
+        println!("{:?}",sig);
         assert!(verify_signature(&id.verifying_key(), msg, &sig));
         assert!(!verify_signature(&id.verifying_key(), b"tampered", &sig));
     }
@@ -122,6 +208,8 @@ mod tests {
     fn roundtrip_bytes() {
         let id = Identity::generate();
         let restored = Identity::from_bytes(&id.to_bytes());
+        println!("{}",id);
+        println!("{}",restored);
         assert_eq!(id.device_id(), restored.device_id());
     }
 }

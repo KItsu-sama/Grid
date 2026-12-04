@@ -17,7 +17,7 @@ use crate::pairing::identity::DeviceId;
 
 /// Magic number identifying a Grid discovery packet.
 /// Matches Syncthing local.go:53 (0x2EA7D90B).
-pub const MAGIC: u32 = 0x2EA7D90B;
+pub const MAGIC: u32 = 0x4752_4944;
 
 /// How often to broadcast announcements.
 /// Matches Syncthing local.go:51 (BroadcastInterval = 30s).
@@ -25,7 +25,7 @@ pub const BROADCAST_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Default UDP port for local discovery.
 /// Matches Syncthing default LocalAnnPort (21027).
-pub const DEFAULT_PORT: u16 = 21027;
+pub const DEFAULT_PORT: u16 = 42421;
 
 /// A discovery announcement received from or sent to the LAN.
 ///

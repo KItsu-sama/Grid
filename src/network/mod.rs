@@ -2,6 +2,7 @@
 pub mod connection;
 pub mod heartbeat;
 pub mod peer;
+pub mod protocol;
 pub mod tls;
 
 pub use connection::Connection;

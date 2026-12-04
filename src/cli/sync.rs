@@ -7,4 +7,3 @@
 //   grid sync status            # show current SyncState
 //
 // NOTE: Uses SyncManager (sync/manager.rs) + Manifest (sync/manifest.rs).
-

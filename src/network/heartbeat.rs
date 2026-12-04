@@ -78,10 +78,7 @@ mod tests {
     #[test]
     fn online_then_offline() {
         let id = Identity::generate().device_id();
-        let mut hb = HeartbeatTracker::new(
-            Duration::from_secs(5),
-            Duration::from_millis(10),
-        );
+        let mut hb = HeartbeatTracker::new(Duration::from_secs(5), Duration::from_millis(10));
         assert!(hb.is_offline(&id));
 
         hb.record(id);

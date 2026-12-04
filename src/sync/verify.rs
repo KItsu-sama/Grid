@@ -12,6 +12,10 @@
 // NOTE: Use sha2 crate for step 4.
 
 use crate::sync::manifest::Manifest;
+use crate::sync::manifest::{ReleaseManifest, sha256_file};
+use ed25519_dalek::VerifyingKey;
+use std::fs;
+use std::path::Path;
 
 /// Verify a manifest's signature and file hashes.
 ///
@@ -29,6 +33,26 @@ pub fn verify_manifest(
 ) -> Result<(), String> {
     // TODO: implement signature + hash verification
     Err("TODO: verify_manifest not yet implemented".into())
+}
+
+pub fn verify_release(
+    manifest: &ReleaseManifest,
+    publisher_key: &VerifyingKey,
+    root: &Path,
+) -> anyhow::Result<()> {
+    manifest.validate()?;
+    crate::sync::manifest::verify_release_signature(manifest, publisher_key)?;
+    for entry in &manifest.files {
+        let path = root.join(Path::new(&entry.path));
+        let metadata = fs::symlink_metadata(&path)?;
+        if !metadata.file_type().is_file() || metadata.len() != entry.size {
+            anyhow::bail!("release file is missing or changed: {}", entry.path);
+        }
+        if sha256_file(&path)? != entry.sha256 {
+            anyhow::bail!("release file hash mismatch: {}", entry.path);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

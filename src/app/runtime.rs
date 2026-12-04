@@ -15,10 +15,12 @@
 // NOTE: Study Tailscale cmd/tailscaled/tailscaled.go:477-591 (run/startIPNServer)
 //   for daemon startup pattern.
 
-mod config;
-use config::Config;
-use tracing::{info, instrument};
-use tokio;
+use super::config::Config;
 
-let cfg = Config::load()?;
-
+pub fn run() -> anyhow::Result<()> {  // some random bs 
+    let _cfg = Config::load().map_err(|error| {
+        anyhow::anyhow!("failed to load configuration: {}", error)
+    })?;
+    tracing::info!("Grid runtime initialized");
+    Ok(())
+}

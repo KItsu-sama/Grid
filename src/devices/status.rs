@@ -25,6 +25,9 @@ pub enum PairingState {
     Paired,
     /// Trust credentials invalidated; future access denied.
     Revoked,
+    Expired,
+    Rejected,
+    Authenticated,
 }
 
 /// Runtime connection state (changes independently of pairing).

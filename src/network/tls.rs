@@ -10,70 +10,169 @@
 // NOTE: Full rustls integration is TODO. This file defines the interface
 //   and the cert-generation logic adapted from Syncthing.
 
-use ed25519_dalek::SigningKey;
-use rand::RngExt;
-
 /// Generate a self-signed certificate body (DER) + key from an Ed25519 key.
 ///
 /// NOTE: Syncthing tlsutil.go:124-128 uses ed25519.GenerateKey + x509.
 ///   In Rust, we use ed25519-dalek for keys and rcgen (TODO) for x509.
 ///   For now, return the raw key material; x509 wrapping is TODO.
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rcgen::{
+    Certificate, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, KeyPair,
+    KeyUsagePurpose, PKCS_ED25519, SerialNumber,
+};
+use rustls::client::danger::ServerCertVerifier;
+use rustls::server::danger::ClientCertVerifier;
+use rustls::{
+    ClientConfig, ServerConfig,
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum TlsError {
+    #[error("certificate generation failed")]
+    Generation,
+    #[error("certificate or private key file is invalid")]
+    InvalidMaterial,
+    #[error("certificate is not currently valid")]
+    InvalidValidity,
+    #[error("certificate and Grid identity do not match")]
+    IdentityMismatch,
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("TLS configuration error: {0}")]
+    Rustls(#[from] rustls::Error),
+}
+
 pub struct GeneratedCert {
     pub cert_der: Vec<u8>,
     pub key_der: Vec<u8>,
 }
 
-/// Generate a new Ed25519-backed certificate.
-///
-/// TODO: Use rcgen to produce a proper self-signed x509 cert:
-///   let cert = rcgen::generate_simple_self_signed(vec![common_name])?;
-///   Serialize cert.cert.der() and cert.key_pair.serialize_der().
-pub fn generate_certificate(common_name: &str) -> std::io::Result<GeneratedCert> {
-    let key_bytes: [u8; 32] = rand::rng().random();
-    let signing = SigningKey::from_bytes(&key_bytes);
-
-    // NOTE: Without rcgen, we return placeholder DER. The real x509
-    // wrapping requires the rcgen crate (add to Cargo.toml).
-    let _ = common_name;
-    Ok(GeneratedCert {
-        cert_der: signing.verifying_key().as_bytes().to_vec(),
-        key_der: signing.to_bytes().to_vec(),
-    })
+impl std::fmt::Debug for GeneratedCert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeneratedCert")
+            .field("cert_der_len", &self.cert_der.len())
+            .field("key_der_len", &self.key_der.len())
+            .finish()
+    }
 }
 
-/// Save a certificate + key to PEM files.
+/// Generate a short-lived, self-signed Ed25519 TLS certificate.
 ///
-/// Matches Syncthing NewCertificate (tlsutil.go:173-202):
-///   - cert file: default permissions
-///   - key file: 0600 (owner-only)
-///
-/// TODO: PEM-encode via pem crate. For now, write raw bytes.
-pub fn save_certificate(
-    cert_path: &str,
-    key_path: &str,
-    cert: &GeneratedCert,
-) -> std::io::Result<()> {
-    std::fs::write(cert_path, &cert.cert_der)?;
-    // NOTE: 0600 on Unix; TODO: set restrictive permissions.
-    std::fs::write(key_path, &cert.key_der)?;
+/// The Grid Device ID is bound by the caller and independently verified in
+/// the pairing/trust store. This certificate proves possession of the transport key,
+/// not by itself authorization to access Grid.
+pub fn generate_certificate(common_name: &str) -> Result<GeneratedCert, TlsError> {
+    if common_name.is_empty() || common_name.len() > 128 {
+        return Err(TlsError::InvalidMaterial);
+    }
+    let mut params = CertificateParams::new(vec![common_name.to_owned()]);
+    params.alg = &PKCS_ED25519;
+    params.distinguished_name = DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, common_name);
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![
+        ExtendedKeyUsagePurpose::ClientAuth,
+        ExtendedKeyUsagePurpose::ServerAuth,
+    ];
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| TlsError::Generation)?;
+    params.not_before = time::OffsetDateTime::from_unix_timestamp(now.as_secs() as i64 - 300)
+        .map_err(|_| TlsError::Generation)?;
+    params.not_after = time::OffsetDateTime::from_unix_timestamp(now.as_secs() as i64 + 30 * 86400)
+        .map_err(|_| TlsError::Generation)?;
+    params.serial_number = Some(SerialNumber::from(now.as_nanos() as u64));
+
+    let key_pair = KeyPair::generate(&PKCS_ED25519).map_err(|_| TlsError::Generation)?;
+    params.key_pair = Some(key_pair);
+    let cert = Certificate::from_params(params).map_err(|_| TlsError::Generation)?;
+    let cert_der = cert.serialize_der().map_err(|_| TlsError::Generation)?;
+    let key_der = cert.serialize_private_key_der();
+    Ok(GeneratedCert { cert_der, key_der })
+}
+
+pub fn load_certificate(path: impl AsRef<Path>) -> Result<Vec<u8>, TlsError> {
+    let bytes = fs::read(path)?;
+    if bytes.starts_with(b"-----BEGIN CERTIFICATE-----") {
+        let pem = pem::parse(bytes).map_err(|_| TlsError::InvalidMaterial)?;
+        Ok(pem.contents().to_vec())
+    } else {
+        Ok(bytes)
+    }
+}
+
+pub fn save_certificate(path: impl AsRef<Path>, cert_der: &[u8]) -> Result<(), TlsError> {
+    let pem = pem::Pem::new("CERTIFICATE", cert_der);
+    let text = pem::encode(&pem);
+    fs::write(path, text.as_bytes())?;
     Ok(())
 }
 
-/// TLS configuration constants (from Syncthing tlsutil.go:46-72).
-///
-/// TODO: Build rustls::ClientConfig / ServerConfig with these.
-pub mod tls_config {
-    /// Minimum TLS version: 1.2 (Syncthing tlsutil.go:94).
-    pub const MIN_VERSION: u16 = 0x0303; // TLS 1.2
+pub fn load_private_key(path: impl AsRef<Path>) -> Result<Vec<u8>, TlsError> {
+    let bytes = fs::read(path)?;
+    if bytes.starts_with(b"-----BEGIN PRIVATE KEY-----") {
+        let pem = pem::parse(bytes).map_err(|_| TlsError::InvalidMaterial)?;
+        Ok(pem.contents().to_vec())
+    } else {
+        Ok(bytes)
+    }
+}
 
-    /// Preferred cipher suites (Syncthing tlsutil.go:46-72).
-    /// NOTE: rustls uses a different API; this is a reference list.
-    pub const CIPHER_SUITES: &[&str] = &[
-        "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305",
-        "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305",
-        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
-        "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
-    ];
+pub fn save_private_key(path: impl AsRef<Path>, key_der: &[u8]) -> Result<(), TlsError> {
+    let pem = pem::Pem::new("PRIVATE KEY", key_der);
+    let text = pem::encode(&pem);
+    fs::write(path, text.as_bytes())?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn tls13_builder() -> rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier> {
+    ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+}
+
+pub fn build_client_config(
+    cert_der: Vec<u8>,
+    key_der: Vec<u8>,
+    verifier: Arc<dyn ServerCertVerifier>,
+) -> Result<ClientConfig, TlsError> {
+    let cert = CertificateDer::from(cert_der);
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
+    Ok(tls13_builder()
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_client_auth_cert(vec![cert], key)?)
+}
+
+pub fn build_server_config(
+    cert_der: Vec<u8>,
+    key_der: Vec<u8>,
+    verifier: Arc<dyn ClientCertVerifier>,
+) -> Result<ServerConfig, TlsError> {
+    let cert = CertificateDer::from(cert_der);
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
+    Ok(
+        ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(vec![cert], key)?,
+    )
+}
+
+pub mod tls_config {
+    pub const MIN_VERSION: u16 = 0x0304;
+    pub const CERTIFICATE_RENEWAL_SECONDS: u64 = 30 * 86400;
 }
 
 #[cfg(test)]

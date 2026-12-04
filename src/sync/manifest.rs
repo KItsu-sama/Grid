@@ -20,7 +20,19 @@
 //
 // The signature establishes authenticity; hashes establish integrity.
 
+use anyhow::{Context, Result, bail};
+use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+use crate::pairing::identity::Identity;
+
+pub const MAX_FILE_SIZE: u64 = 256 * 1024 * 1024;
+pub const MAX_RELEASE_SIZE: u64 = 2 * 1024 * 1024 * 1024;
+pub const RELEASE_METADATA_FILE: &str = ".grid-release.json";
 
 /// A file entry in a manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,11 +58,216 @@ impl Manifest {
     pub fn targets_platform(&self, platform: &str) -> bool {
         self.platform == platform
     }
-
     /// Get the file entry for a path.
     pub fn file(&self, path: &str) -> Option<&ManifestFile> {
         self.files.iter().find(|f| f.path == path)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseFile {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseManifest {
+    pub format: u32,
+    pub project: String,
+    pub version: String,
+    pub publisher_device_id: String,
+    pub files: Vec<ReleaseFile>,
+    pub signature: String,
+}
+
+#[derive(Serialize)]
+struct ManifestSigningPayload<'a> {
+    format: u32,
+    project: &'a str,
+    version: &'a str,
+    publisher_device_id: &'a str,
+    files: &'a [ReleaseFile],
+}
+
+impl ReleaseManifest {
+    pub fn sign(
+        identity: &Identity,
+        project: String,
+        version: String,
+        files: Vec<ReleaseFile>,
+    ) -> Result<Self> {
+        let mut manifest = Self {
+            format: 1,
+            project,
+            version,
+            publisher_device_id: hex::encode(identity.device_id()),
+            files,
+            signature: String::new(),
+        };
+        let signature = identity.sign(&manifest.signing_bytes()?);
+        manifest.signature = hex::encode(signature.to_bytes());
+        Ok(manifest)
+    }
+
+    pub fn signing_bytes(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&ManifestSigningPayload {
+            format: self.format,
+            project: &self.project,
+            version: &self.version,
+            publisher_device_id: &self.publisher_device_id,
+            files: &self.files,
+        })?)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.format != 1 {
+            bail!("unsupported update manifest format");
+        }
+        validate_project_name(&self.project)?;
+        if self.version.is_empty() || !self.version.bytes().all(|byte| byte.is_ascii_digit()) {
+            bail!("invalid release version");
+        }
+        if self.files.is_empty() {
+            bail!("release manifest contains no files");
+        }
+        let mut paths = std::collections::HashSet::new();
+        let mut total_size = 0u64;
+        for entry in &self.files {
+            validate_relative_path(&entry.path)?;
+            if entry.path == RELEASE_METADATA_FILE {
+                bail!("project may not include the reserved release metadata file");
+            }
+            if !paths.insert(&entry.path) {
+                bail!("duplicate path in manifest: {}", entry.path);
+            }
+            if entry.sha256.len() != 64
+                || !entry.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                bail!("invalid SHA-256 for {}", entry.path);
+            }
+            if entry.size > MAX_FILE_SIZE {
+                bail!("file exceeds the 256 MiB v0.0.1 limit: {}", entry.path);
+            }
+            total_size = total_size
+                .checked_add(entry.size)
+                .context("release size overflow")?;
+            if total_size > MAX_RELEASE_SIZE {
+                bail!("release exceeds the 2 GiB v0.0.1 limit");
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn collect_release_files(root: &Path) -> Result<Vec<ReleaseFile>> {
+    let mut paths = Vec::new();
+    collect_file_paths(root, root, &mut paths)?;
+    paths.sort();
+    let mut total_size = 0u64;
+    let mut files = Vec::with_capacity(paths.len());
+    for relative in paths {
+        let path_text = relative
+            .to_str()
+            .context("project contains a file path that is not valid UTF-8")?
+            .replace('\\', "/");
+        validate_relative_path(&path_text)?;
+        let path = root.join(&relative);
+        let size = fs::metadata(&path)?.len();
+        if size > MAX_FILE_SIZE {
+            bail!("file exceeds the 256 MiB v0.0.1 limit: {}", path.display());
+        }
+        total_size = total_size
+            .checked_add(size)
+            .context("project size overflow")?;
+        if total_size > MAX_RELEASE_SIZE {
+            bail!("project exceeds the 2 GiB v0.0.1 limit");
+        }
+        files.push(ReleaseFile {
+            path: path_text,
+            size,
+            sha256: sha256_file(&path)?,
+        });
+    }
+    Ok(files)
+}
+
+fn collect_file_paths(root: &Path, current: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
+    let mut entries = fs::read_dir(current)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let file_type = entry.file_type()?;
+        let name = entry.file_name();
+        if name == ".git" || name == "target" || name == ".grid-node" {
+            continue;
+        }
+        if file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if file_type.is_dir() {
+            collect_file_paths(root, &path, paths)?;
+        } else if file_type.is_file() {
+            paths.push(path.strip_prefix(root)?.to_path_buf());
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_project_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        bail!("project name must contain only letters, numbers, '.', '_' or '-'");
+    }
+    Ok(())
+}
+
+pub fn validate_relative_path(path: &str) -> Result<()> {
+    let candidate = Path::new(path);
+    if path.is_empty()
+        || path.contains('\\')
+        || path.contains(':')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+        || candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        bail!("unsafe relative path in update: {path}");
+    }
+    Ok(())
+}
+
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+pub fn verify_release_signature(manifest: &ReleaseManifest, key: &VerifyingKey) -> Result<()> {
+    let expected_id = hex::encode(Sha256::digest(key.as_bytes()));
+    if manifest.publisher_device_id != expected_id {
+        bail!("release publisher ID does not match its public key");
+    }
+    let signature = ed25519_dalek::Signature::from_slice(&hex::decode(&manifest.signature)?)
+        .context("invalid release signature")?;
+    key.verify_strict(&manifest.signing_bytes()?, &signature)
+        .context("release signature verification failed")
 }
 
 #[cfg(test)]
@@ -74,5 +291,59 @@ mod tests {
         assert_eq!(m, back);
         assert!(back.targets_platform("windows-x86_64"));
         assert!(!back.targets_platform("linux-aarch64"));
+    }
+
+    #[test]
+    fn release_manifest_signature_detects_changes() {
+        let identity = Identity::generate();
+        let mut release = ReleaseManifest::sign(
+            &identity,
+            "demo".into(),
+            "123".into(),
+            vec![ReleaseFile {
+                path: "hello.txt".into(),
+                size: 3,
+                sha256: "a".repeat(64),
+            }],
+        )
+        .unwrap();
+        release.validate().unwrap();
+        verify_release_signature(&release, &identity.verifying_key()).unwrap();
+
+        release.version = "124".into();
+        assert!(verify_release_signature(&release, &identity.verifying_key()).is_err());
+    }
+
+    #[test]
+    fn release_manifest_rejects_unsafe_paths() {
+        let identity = Identity::generate();
+        let file = ReleaseFile {
+            path: "../outside.txt".into(),
+            size: 1,
+            sha256: "a".repeat(64),
+        };
+        let release =
+            ReleaseManifest::sign(&identity, "demo".into(), "123".into(), vec![file]).unwrap();
+        assert!(release.validate().is_err());
+
+        let duplicate = ReleaseManifest::sign(
+            &identity,
+            "demo".into(),
+            "123".into(),
+            vec![
+                ReleaseFile {
+                    path: "same.txt".into(),
+                    size: 1,
+                    sha256: "a".repeat(64),
+                },
+                ReleaseFile {
+                    path: "same.txt".into(),
+                    size: 1,
+                    sha256: "a".repeat(64),
+                },
+            ],
+        )
+        .unwrap();
+        assert!(duplicate.validate().is_err());
     }
 }
