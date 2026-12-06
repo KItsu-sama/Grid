@@ -1,6 +1,7 @@
 // storage: Persistent metadata + files (separate from runtime state).
 pub mod database;
 pub mod files;
+pub mod secure_file;
 
 // TODO: database (rusqlite/sqlx) for devices/pairing; files for sync staging.
 //

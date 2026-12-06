@@ -15,7 +15,6 @@
 /// NOTE: Syncthing tlsutil.go:124-128 uses ed25519.GenerateKey + x509.
 ///   In Rust, we use ed25519-dalek for keys and rcgen (TODO) for x509.
 ///   For now, return the raw key material; x509 wrapping is TODO.
-
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -46,11 +45,36 @@ pub enum TlsError {
     Io(#[from] std::io::Error),
     #[error("TLS configuration error: {0}")]
     Rustls(#[from] rustls::Error),
+    #[error("secure storage error: {0}")]
+    Storage(#[from] crate::storage::secure_file::StorageError),
 }
 
 pub struct GeneratedCert {
     pub cert_der: Vec<u8>,
     pub key_der: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticatedPeer {
+    device_id: crate::pairing::identity::DeviceId,
+    public_key: [u8; 32],
+}
+
+impl AuthenticatedPeer {
+    pub fn new(device_id: crate::pairing::identity::DeviceId, public_key: [u8; 32]) -> Self {
+        Self {
+            device_id,
+            public_key,
+        }
+    }
+
+    pub fn device_id(&self) -> crate::pairing::identity::DeviceId {
+        self.device_id
+    }
+
+    pub fn public_key(&self) -> [u8; 32] {
+        self.public_key
+    }
 }
 
 impl std::fmt::Debug for GeneratedCert {
@@ -112,30 +136,24 @@ pub fn load_certificate(path: impl AsRef<Path>) -> Result<Vec<u8>, TlsError> {
 pub fn save_certificate(path: impl AsRef<Path>, cert_der: &[u8]) -> Result<(), TlsError> {
     let pem = pem::Pem::new("CERTIFICATE", cert_der);
     let text = pem::encode(&pem);
-    fs::write(path, text.as_bytes())?;
+    crate::storage::secure_file::atomic_write(path.as_ref(), text.as_bytes(), false)?;
     Ok(())
 }
 
 pub fn load_private_key(path: impl AsRef<Path>) -> Result<Vec<u8>, TlsError> {
-    let bytes = fs::read(path)?;
+    let bytes = crate::storage::secure_file::read_private(path.as_ref())?;
     if bytes.starts_with(b"-----BEGIN PRIVATE KEY-----") {
         let pem = pem::parse(bytes).map_err(|_| TlsError::InvalidMaterial)?;
         Ok(pem.contents().to_vec())
     } else {
-        Ok(bytes)
+        Ok(bytes.to_vec())
     }
 }
 
 pub fn save_private_key(path: impl AsRef<Path>, key_der: &[u8]) -> Result<(), TlsError> {
     let pem = pem::Pem::new("PRIVATE KEY", key_der);
     let text = pem::encode(&pem);
-    fs::write(path, text.as_bytes())?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
+    crate::storage::secure_file::atomic_write(path.as_ref(), text.as_bytes(), true)?;
     Ok(())
 }
 
@@ -184,5 +202,22 @@ mod tests {
         let a = generate_certificate("device-a").unwrap();
         let b = generate_certificate("device-b").unwrap();
         assert_ne!(a.key_der, b.key_der);
+    }
+
+    #[test]
+    fn private_key_is_saved_and_loaded_through_private_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.key");
+        let key = generate_certificate("device-a").unwrap().key_der;
+
+        save_private_key(&path, &key).unwrap();
+        assert_eq!(load_private_key(&path).unwrap(), key);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 }

@@ -17,12 +17,14 @@ use crate::pairing::identity::DeviceId;
 #[derive(Debug, Clone, Default)]
 pub struct TrustStore {
     trusted: HashMap<DeviceId, VerifyingKey>,
+    revoked: HashMap<DeviceId, VerifyingKey>,
 }
 
 impl TrustStore {
     pub fn new() -> Self {
         Self {
             trusted: HashMap::new(),
+            revoked: HashMap::new(),
         }
     }
 
@@ -30,7 +32,18 @@ impl TrustStore {
     ///
     /// NOTE: Called after pairing approval (pairing/approval.rs).
     pub fn trust(&mut self, id: DeviceId, key: VerifyingKey) {
+        self.revoked.remove(&id);
         self.trusted.insert(id, key);
+    }
+
+    /// Explicit re-approval of a previously revoked device.
+    pub fn reapprove(&mut self, id: DeviceId, key: VerifyingKey) -> bool {
+        if self.revoked.get(&id) != Some(&key) {
+            return false;
+        }
+        self.revoked.remove(&id);
+        self.trusted.insert(id, key);
+        true
     }
 
     /// Revoke trust for a device.
@@ -38,7 +51,16 @@ impl TrustStore {
     /// NOTE: After revocation, future connections are denied
     /// (pairing/revocation.rs).
     pub fn revoke(&mut self, id: &DeviceId) -> Option<VerifyingKey> {
-        self.trusted.remove(id)
+        if let Some(key) = self.trusted.remove(id) {
+            self.revoked.insert(*id, key);
+            self.revoked.get(id).copied()
+        } else {
+            None
+        }
+    }
+
+    pub fn is_revoked(&self, id: &DeviceId) -> bool {
+        self.revoked.contains_key(id)
     }
 
     /// Check whether a device is trusted.
@@ -84,5 +106,9 @@ mod tests {
 
         ts.revoke(&dev_id);
         assert!(!ts.is_trusted(&dev_id));
+        assert!(ts.is_revoked(&dev_id));
+        assert!(ts.reapprove(dev_id, vk));
+        assert!(ts.is_trusted(&dev_id));
+        assert!(!ts.is_revoked(&dev_id));
     }
 }

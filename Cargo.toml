@@ -5,23 +5,40 @@ edition = "2024"
 
 [dependencies]
 rand = "0.10.4"
-clap = { version = "4.5", features = ["derive", "env"] } # cli/
+pem = "3"
+# --- cryptography (all RustCrypto / ring; no custom primitives) ---
+ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] } # Ed25519 identity keys (zeroize-on-drop is a default feature)
+sha2 = "0.10"
+hmac = "0.12"          # pairing-token proof
+subtle = "2"           # constant-time comparisons
+zeroize = "1"          # wipe secret buffers
+getrandom = "0.3"      # OS CSPRNG for every secret / nonce / token
+hex = "0.4"
+# --- transport ---
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }   # no "tls12" feature => TLS 1.3 only
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rcgen = { version = "0.12", features = ["zeroize"] }   # X.509 generation
+x509-parser = { version = "0.16", features = ["verify"] }   # strict X.509 parsing + self-signature check
+time = "0.3"
+# --- app ---
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ed25519-dalek = "2"         # Ed25519 identity keys
-x25519-dalek = "2"
-sha2 = "0.10"
-hex = "0.4"
-thiserror = "1" 
-tokio = { version = "1", features = ["full"] }       # app/runtime.rs
-toml = "0.9"                                          # app/config.rs
-tracing-subscriber = "0.3"                           # app/runtime.rs
+thiserror = "1"
+tokio = { version = "1", features = ["full"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+toml = "0.9"
+tracing-subscriber = "0.3"
 tracing = "0.1"
-anyhow = "1"                                          # error handling
-rustls = "0.23"                                       # network/tls.rs  |  TLS encryption and authentication
-mdns-sd = "0.11"                                      # discovery/mdns.rs
-rusqlite = "0.32"                                     # storage/database.rs
-rcgen = "0.12"   # for cert generation  |  Generate X.509 certificates
-rustls-pki-types = "1"
-pem = "3"
-time = "0.3"
+anyhow = "1"
+mdns-sd = "0.11"       # discovery/mdns.rs (not wired yet)
+rusqlite = "0.32"      # storage/database.rs (not used yet; enable "bundled" before shipping on Windows)
+x25519-dalek = "2"     # reserved for encrypted discovery (not used yet)
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

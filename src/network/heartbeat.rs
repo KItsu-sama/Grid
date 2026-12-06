@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::network::tls::AuthenticatedPeer;
 use crate::pairing::identity::DeviceId;
 
 /// Tracks last-seen time per peer and answers online/offline queries.
@@ -29,8 +30,8 @@ impl HeartbeatTracker {
     }
 
     /// Record that we heard from a peer.
-    pub fn record(&mut self, id: DeviceId) {
-        self.last_seen.insert(id, Instant::now());
+    pub fn record(&mut self, auth: &AuthenticatedPeer) {
+        self.last_seen.insert(auth.device_id(), Instant::now());
     }
 
     /// Whether the peer is currently online.
@@ -81,7 +82,10 @@ mod tests {
         let mut hb = HeartbeatTracker::new(Duration::from_secs(5), Duration::from_millis(10));
         assert!(hb.is_offline(&id));
 
-        hb.record(id);
+        let identity = Identity::generate();
+        let auth = AuthenticatedPeer::new(identity.device_id(), identity.public_bytes());
+        let id = auth.device_id();
+        hb.record(&auth);
         assert!(hb.is_online(&id));
         assert_eq!(hb.online_peers().len(), 1);
 

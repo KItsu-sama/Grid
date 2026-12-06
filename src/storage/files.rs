@@ -22,11 +22,11 @@
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::Path;
 
 use crate::pairing::identity::{Identity, PublicIdentity};
+use crate::storage::secure_file as sf;
 
 pub const IDENTITY_FILE: &str = "identity.key";
 pub const TRUST_FILE: &str = "trusted.json";
@@ -38,27 +38,21 @@ pub struct TrustedPeer {
 }
 
 pub fn initialize_identity(state_dir: &Path) -> Result<Identity> {
-    fs::create_dir_all(state_dir)
+    sf::ensure_private_dir(state_dir)
         .with_context(|| format!("could not create state directory {}", state_dir.display()))?;
     let path = state_dir.join(IDENTITY_FILE);
     if path.exists() {
         bail!("this Grid node is already initialized");
     }
-
     let identity = Identity::generate();
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
+    sf::write_new_private(&path, &identity.to_bytes())
         .with_context(|| format!("could not create {}", path.display()))?;
-    file.write_all(&identity.to_bytes())?;
-    file.sync_all()?;
     Ok(identity)
 }
 
 pub fn load_identity(state_dir: &Path) -> Result<Identity> {
     let path = state_dir.join(IDENTITY_FILE);
-    let bytes = fs::read(&path).with_context(|| {
+    let bytes = sf::read_private(&path).with_context(|| {
         format!(
             "identity not found at {}; run `grid init --state-dir {}` first",
             path.display(),
@@ -66,6 +60,7 @@ pub fn load_identity(state_dir: &Path) -> Result<Identity> {
         )
     })?;
     let seed: [u8; 32] = bytes
+        .as_slice()
         .try_into()
         .map_err(|_| anyhow::anyhow!("identity key file must contain exactly 32 bytes"))?;
     Ok(Identity::from_bytes(&seed))
@@ -80,7 +75,7 @@ pub fn trust_peer(state_dir: &Path, peer: TrustedPeer) -> Result<()> {
         .verifying_key()
         .context("the device ID does not match the public key")?;
 
-    fs::create_dir_all(state_dir)?;
+    sf::ensure_private_dir(state_dir)?;
     let mut peers = load_trusted_peers(state_dir)?;
     if peers.iter().any(|known| known.device_id == peer.device_id) {
         bail!("device is already trusted");
@@ -99,14 +94,32 @@ pub fn load_trusted_peers(state_dir: &Path) -> Result<Vec<TrustedPeer>> {
 }
 
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let temporary: PathBuf = path.with_extension("tmp");
     let bytes = serde_json::to_vec_pretty(value)?;
-    let mut file = File::create(&temporary)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    if path.exists() {
-        fs::remove_file(path)?;
-    }
-    fs::rename(&temporary, path)?;
+    sf::atomic_write(path, &bytes, false)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_uses_private_storage_and_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = initialize_identity(dir.path()).unwrap();
+
+        assert!(initialize_identity(dir.path()).is_err());
+        let loaded = load_identity(dir.path()).unwrap();
+        assert_eq!(loaded.device_id(), first.device_id());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join(IDENTITY_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
 }

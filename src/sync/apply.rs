@@ -89,6 +89,7 @@ pub fn apply_release(
         .context("release publisher is no longer trusted")?;
     let publisher_key = peer_key(&trusted)?;
     verify_release(&manifest, &publisher_key, &source)?;
+    enforce_no_release_downgrade(state_dir, project, version)?;
 
     fs::create_dir_all(destination.parent().unwrap_or_else(|| Path::new(".")))?;
     ensure_outside_state(state_dir, destination)?;
@@ -133,6 +134,19 @@ pub fn apply_release(
         }
         return Err(error).context("could not activate verified release");
     }
+    if let Err(error) = record_installed_release(state_dir, project, version) {
+        if had_previous {
+            let _ = fs::remove_dir_all(destination);
+            if let Err(restore_error) = fs::rename(&backup, destination) {
+                bail!(
+                    "installed release but could not record anti-rollback state ({error}); restoring previous project also failed ({restore_error})"
+                );
+            }
+        } else {
+            let _ = fs::remove_dir_all(destination);
+        }
+        return Err(error).context("could not record installed release");
+    }
     Ok(if had_previous {
         backup
     } else {
@@ -147,6 +161,47 @@ fn peer_key(peer: &TrustedPeer) -> Result<VerifyingKey> {
     }
     .verifying_key()
     .context("invalid trusted peer key")
+}
+
+const INSTALLED_VERSION_FILE: &str = "installed-version.txt";
+
+fn installed_version_path(state_dir: &Path, project: &str) -> PathBuf {
+    state_dir
+        .join("received")
+        .join(project)
+        .join(INSTALLED_VERSION_FILE)
+}
+
+fn enforce_no_release_downgrade(state_dir: &Path, project: &str, candidate: &str) -> Result<()> {
+    let candidate_number = candidate
+        .parse::<u64>()
+        .context("release version must fit in an unsigned 64-bit integer")?;
+    let path = installed_version_path(state_dir, project);
+    if let Some(contents) = crate::storage::secure_file::read_private(&path).ok() {
+        let installed = std::str::from_utf8(&contents)
+            .context("installed release version is not valid UTF-8")?
+            .trim()
+            .parse::<u64>()
+            .context("installed release version is invalid")?;
+        if candidate_number < installed {
+            bail!(
+                "release downgrade rejected: candidate version {candidate_number} is below installed version {installed}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn record_installed_release(state_dir: &Path, project: &str, version: &str) -> Result<()> {
+    let directory = state_dir.join("received").join(project);
+    crate::storage::secure_file::ensure_private_dir(&directory)
+        .context("could not create release state directory")?;
+    crate::storage::secure_file::atomic_write(
+        &installed_version_path(state_dir, project),
+        format!("{version}\n").as_bytes(),
+        true,
+    )
+    .context("could not persist installed release version")
 }
 
 fn ensure_outside_state(state_dir: &Path, destination: &Path) -> Result<()> {
@@ -183,4 +238,18 @@ fn copy_manifest_files(
             .with_context(|| format!("could not stage {}", entry.path))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_downgrade_is_rejected_and_recorded() {
+        let state = tempfile::tempdir().unwrap();
+        record_installed_release(state.path(), "grid", "124").unwrap();
+        assert!(enforce_no_release_downgrade(state.path(), "grid", "123").is_err());
+        assert!(enforce_no_release_downgrade(state.path(), "grid", "124").is_ok());
+        assert!(enforce_no_release_downgrade(state.path(), "grid", "125").is_ok());
+    }
 }

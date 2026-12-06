@@ -10,20 +10,27 @@
 //   - Disco keys:           X25519   -> key agreement for discovery (see network/)
 //   - Node keys:            Curve25519 -> WireGuard transport (future)
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use rand::RngExt;
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 /// A device's unique identifier: SHA-256 of its Ed25519 public key.
 /// Matches Syncthing's DeviceID (32 bytes, lib/protocol/deviceid.go:21).
 pub type DeviceId = [u8; 32];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridRole {
+    Main,
+    Worker,
+    Client,
+}
+
 /// Ed25519 identity for a Grid device.
 ///
 /// The DeviceID is derived as SHA256(verifying_key_bytes), following
 /// Syncthing's NewDeviceID pattern (deviceid.go:46-48).
-#[derive(Clone)]
 pub struct Identity {
     signing: SigningKey,
 }
@@ -57,7 +64,8 @@ impl PublicIdentity {
     }
 
     pub fn verifying_key(&self) -> Result<VerifyingKey, IdentityError> {
-        let public = hex::decode(&self.public_key_hex).map_err(|_| IdentityError::InvalidPublicKey)?;
+        let public =
+            hex::decode(&self.public_key_hex).map_err(|_| IdentityError::InvalidPublicKey)?;
         if public.len() != 32 {
             return Err(IdentityError::InvalidPublicKey);
         }
@@ -83,7 +91,7 @@ pub enum IdentityError {
 impl Identity {
     /// Generate a fresh random Ed25519 identity.
     pub fn generate() -> Self {
-        let key_bytes: [u8; 32] = rand::rng().random();
+        let key_bytes = Zeroizing::new(crate::crypto::random_array::<32>());
         let signing = SigningKey::from_bytes(&key_bytes);
         Self { signing }
     }
@@ -116,7 +124,7 @@ impl Identity {
     /// Rotate the signing key. Returns a statement signed by the OLD key so
     /// peers can accept the new key.
     pub fn rotate(&mut self) -> KeyRotation {
-        let new_seed: [u8; 32] = rand::rng().random();
+        let new_seed = Zeroizing::new(crate::crypto::random_array::<32>());
         let new_signing = SigningKey::from_bytes(&new_seed);
         let new_pub = new_signing.verifying_key().to_bytes();
         let new_pub_hex = hex::encode(new_pub);
@@ -162,7 +170,7 @@ pub fn rotation_statement(device_id: &str, new_pubkey_hex: &str) -> Vec<u8> {
 ///
 /// NOTE: Uses constant-time verification from ed25519-dalek.
 pub fn verify_signature(public_key: &VerifyingKey, msg: &[u8], sig: &Signature) -> bool {
-    public_key.verify(msg, sig).is_ok()
+    public_key.verify_strict(msg, sig).is_ok()
 }
 
 impl Serialize for Identity {
@@ -188,7 +196,7 @@ mod tests {
     #[test]
     fn device_id_is_deterministic() {
         let id = Identity::generate();
-        println!("{}",id);
+        println!("{}", id);
         assert_eq!(id.device_id(), id.device_id());
     }
 
@@ -197,9 +205,9 @@ mod tests {
         let id = Identity::generate();
         let msg = b"hello grid";
         let sig = id.sign(msg);
-        println!("{}",id);
-        println!("{:?}",msg);
-        println!("{:?}",sig);
+        println!("{}", id);
+        println!("{:?}", msg);
+        println!("{:?}", sig);
         assert!(verify_signature(&id.verifying_key(), msg, &sig));
         assert!(!verify_signature(&id.verifying_key(), b"tampered", &sig));
     }
@@ -208,8 +216,8 @@ mod tests {
     fn roundtrip_bytes() {
         let id = Identity::generate();
         let restored = Identity::from_bytes(&id.to_bytes());
-        println!("{}",id);
-        println!("{}",restored);
+        println!("{}", id);
+        println!("{}", restored);
         assert_eq!(id.device_id(), restored.device_id());
     }
 }

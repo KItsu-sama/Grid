@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 
 use crate::pairing::identity::DeviceId;
 
+pub const MAX_ENTRIES: usize = 1024;
+pub const MAX_ADDRS_PER_ENTRY: usize = 8;
+pub const MAX_ADDR_LEN: usize = 128;
+
 /// A single cache entry for a discovered device.
 ///
 /// Matches Syncthing CacheEntry (discover.go:25-31).
@@ -40,20 +44,37 @@ impl Cache {
         }
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<DeviceId, CacheEntry>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn sanitise(entry: &mut CacheEntry) {
+        entry
+            .addresses
+            .retain(|a| a.len() <= MAX_ADDR_LEN && !a.chars().any(|c| c.is_control()));
+        entry.addresses.truncate(MAX_ADDRS_PER_ENTRY);
+    }
+
     pub fn set(&self, id: DeviceId, entry: CacheEntry) {
-        self.entries.lock().unwrap().insert(id, entry);
+        let mut entry = entry;
+        Self::sanitise(&mut entry);
+        let mut entries = self.lock();
+        if entries.len() >= MAX_ENTRIES && !entries.contains_key(&id) {
+            return;
+        }
+        entries.insert(id, entry);
     }
 
     pub fn get(&self, id: &DeviceId) -> Option<CacheEntry> {
-        self.entries.lock().unwrap().get(id).cloned()
+        self.lock().get(id).cloned()
     }
 
     pub fn all(&self) -> HashMap<DeviceId, CacheEntry> {
-        self.entries.lock().unwrap().clone()
+        self.lock().clone()
     }
 
     pub fn len(&self) -> usize {
-        self.entries.lock().unwrap().len()
+        self.lock().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -94,9 +115,7 @@ impl CachedFinder {
                 tracing::debug!(?id, "cached discovery hit");
                 return Some(entry.addresses);
             }
-            let valid = entry
-                .valid_until
-                .map_or(false, |v| Instant::now() < v)
+            let valid = entry.valid_until.map_or(false, |v| Instant::now() < v)
                 || entry.when.elapsed() < self.neg_cache_time;
             if !entry.found && valid {
                 tracing::debug!(?id, "negative cache hit");
@@ -147,5 +166,41 @@ mod tests {
 
         let r2 = cf.lookup(&id, |_| panic!("should not retry"));
         assert!(r2.is_none());
+    }
+
+    #[test]
+    fn cache_is_bounded_and_sanitises_addresses() {
+        let cache = Cache::new();
+        for i in 0..(MAX_ENTRIES + 10) {
+            let mut id = [0u8; 32];
+            id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            cache.set(
+                id,
+                CacheEntry {
+                    addresses: vec!["1.2.3.4:1".into()],
+                    when: Instant::now(),
+                    found: true,
+                    valid_until: None,
+                    instance_id: None,
+                },
+            );
+        }
+        assert_eq!(cache.len(), MAX_ENTRIES);
+
+        let existing = [0u8; 32];
+        cache.set(
+            existing,
+            CacheEntry {
+                addresses: vec!["x".repeat(500), "bad\n".into(), "ok:1".into()],
+                when: Instant::now(),
+                found: true,
+                valid_until: None,
+                instance_id: None,
+            },
+        );
+        assert_eq!(
+            cache.get(&existing).unwrap().addresses,
+            vec!["ok:1".to_string()]
+        );
     }
 }

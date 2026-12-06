@@ -5,8 +5,12 @@ pub mod handshake;
 pub mod identity;
 pub mod manager;
 pub mod qr;
+pub mod ratelimit;
 pub mod revocation;
+pub mod state;
+pub mod token;
 pub mod trust;
+pub mod wire;
 
 pub use identity::{DeviceId, Identity, verify_signature};
 pub use trust::TrustStore;

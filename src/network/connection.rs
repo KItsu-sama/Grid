@@ -12,6 +12,7 @@
 use std::time::{Duration, Instant};
 
 use crate::devices::status::ConnectionState;
+use crate::network::tls::AuthenticatedPeer;
 
 use super::peer::PeerEndpoint;
 
@@ -60,10 +61,18 @@ impl Connection {
     }
 
     /// Connection established.
-    pub fn on_connected(&mut self) {
+    pub fn on_connected(&mut self, auth: &AuthenticatedPeer) -> bool {
+        if auth.device_id() != self.peer.device_id
+            || auth.public_key() != self.peer.public_key
+            || self.peer.expired
+        {
+            self.state = ConnectionState::Offline;
+            return false;
+        }
         self.state = ConnectionState::Connected;
         self.last_heartbeat = Some(Instant::now());
         self.connect_attempts = 0;
+        true
     }
 
     /// Connection lost; schedule reconnect.
@@ -116,7 +125,9 @@ mod tests {
         assert_eq!(c.state, ConnectionState::Connecting);
         assert_eq!(c.connect_attempts, 1);
 
-        c.on_connected();
+        let id = c.peer.device_id;
+        let key = c.peer.public_key;
+        assert!(c.on_connected(&AuthenticatedPeer::new(id, key)));
         assert_eq!(c.state, ConnectionState::Connected);
         assert!(c.is_alive());
 
@@ -128,9 +139,22 @@ mod tests {
     #[test]
     fn heartbeat_timeout() {
         let mut c = test_conn().with_heartbeat(Duration::from_secs(5), Duration::from_millis(10));
-        c.on_connected();
+        let id = c.peer.device_id;
+        let key = c.peer.public_key;
+        c.on_connected(&AuthenticatedPeer::new(id, key));
         assert!(c.is_alive());
         std::thread::sleep(Duration::from_millis(20));
         assert!(!c.is_alive());
+    }
+
+    #[test]
+    fn wrong_authenticated_peer_cannot_connect() {
+        let mut c = test_conn();
+        let other = Identity::generate();
+        assert!(!c.on_connected(&AuthenticatedPeer::new(
+            other.device_id(),
+            other.public_bytes()
+        )));
+        assert_eq!(c.state, ConnectionState::Offline);
     }
 }
