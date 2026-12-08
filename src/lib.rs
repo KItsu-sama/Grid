@@ -1,4 +1,12 @@
-// NOTE: Library root. Declares all top-level modules.
+//! Personal Grid core library.
+//!
+//! Security invariants (enforced by types and tests, see docs/):
+//!  * no `unsafe` code;
+//!  * secret key material is never `Clone`/`Serialize`/`Debug`-printable;
+//!  * discovery is untrusted input; authentication and authorization are
+//!    separate decisions made in separate modules.
+#![forbid(unsafe_code)]
+
 pub mod app;
 pub mod audit;
 pub mod authorization;

@@ -4,6 +4,7 @@ pub mod heartbeat;
 pub mod peer;
 pub mod protocol;
 pub mod tls;
+// pub mod tests;
 
 pub use connection::Connection;
 pub use heartbeat::HeartbeatTracker;

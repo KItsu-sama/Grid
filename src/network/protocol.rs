@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::pairing::identity::{Identity, PublicIdentity};
-use crate::storage::files::{TrustedPeer, load_identity, load_trusted_peers, write_json};
+use crate::storage::cli_files::{TrustedPeer, load_identity, load_trusted_peers, write_json};
 use crate::sync::manifest::{RELEASE_METADATA_FILE, ReleaseManifest};
 use crate::sync::transfer::{receive_release_files, send_release_files};
 
@@ -81,8 +81,8 @@ pub fn check_status(state_dir: &Path, address: &str, expected_device_id: &str) -
     let public = response
         .identity
         .context("peer did not authenticate its status response")?;
-    if public.device_id != expected_device_id
-        || public.public_key_hex != expected_identity.public_key_hex
+    if public.device_id_hex() != expected_device_id
+        || public.public_key_hex() != expected_identity.public_key_hex()
         || response.device_id.as_deref() != Some(expected_device_id)
     {
         bail!("connected service is not the expected trusted device");
@@ -114,7 +114,7 @@ pub fn push_release(
     manifest.validate()?;
     let manifest_hash = hex::encode(Sha256::digest(serde_json::to_vec(&manifest)?));
     let identity = load_identity(state_dir)?;
-    if manifest.publisher_device_id != hex::encode(identity.device_id()) {
+    if manifest.publisher_device_id != identity.device_id_hex() {
         bail!("release manifest was not signed by this device");
     }
     let mut stream = connect(address)?;
@@ -151,9 +151,9 @@ fn handle_connection(mut stream: TcpStream, state_dir: &Path) -> Result<()> {
     let peers = load_trusted_peers(state_dir)?;
     let peer = peers
         .iter()
-        .find(|peer| peer.device_id == request.identity.device_id)
+        .find(|peer| peer.device_id == request.identity.device_id_hex())
         .context("device is not trusted on this receiver")?;
-    if peer.public_key_hex != request.identity.public_key_hex {
+    if peer.public_key_hex != request.identity.public_key_hex() {
         bail!("trusted device public key mismatch");
     }
     let key = request
@@ -173,7 +173,7 @@ fn handle_connection(mut stream: TcpStream, state_dir: &Path) -> Result<()> {
     match request.command.as_str() {
         "status" => {
             let identity = load_identity(state_dir)?;
-            let device_id = hex::encode(identity.device_id());
+            let device_id = identity.device_id_hex();
             write_response(
                 &mut stream,
                 &Response {
@@ -183,8 +183,8 @@ fn handle_connection(mut stream: TcpStream, state_dir: &Path) -> Result<()> {
                     identity: Some(PublicIdentity::from_identity(&identity)),
                     signature_hex: Some(hex::encode(
                         identity
-                            .sign(&status_statement(&request.nonce, &device_id))
-                            .to_bytes(),
+                            .sign_simple(&status_statement(&request.nonce, &device_id))
+                            .as_ref(),
                     )),
                 },
             )
@@ -272,7 +272,7 @@ fn make_request(
         nonce: &nonce,
         manifest_sha256: &manifest_sha256,
     };
-    let signature_hex = hex::encode(identity.sign(&serde_json::to_vec(&payload)?).to_bytes());
+    let signature_hex = hex::encode(identity.sign_simple(&serde_json::to_vec(&payload)?).as_ref());
     Ok(Request {
         command: command.to_owned(),
         identity: PublicIdentity::from_identity(identity),
@@ -285,8 +285,16 @@ fn make_request(
 
 fn peer_identity(peer: &TrustedPeer) -> Result<PublicIdentity> {
     let identity = PublicIdentity {
-        device_id: peer.device_id.clone(),
-        public_key_hex: peer.public_key_hex.clone(),
+        device_id: peer.device_id.parse().map_err(|_| anyhow::anyhow!("invalid device ID"))?,
+        public_key: hex::decode(&peer.public_key_hex).map_err(|_| anyhow::anyhow!("invalid public key hex"))?.try_into().map_err(|_| anyhow::anyhow!("public key must be 32 bytes"))?,
+        identity_version: 1,
+        key_version: 1,
+        device_name: String::new(),
+        device_type: crate::pairing::identity::DeviceType::Other,
+        claimed_role: crate::pairing::identity::GridRole::Client,
+        created_at: 0,
+        protocol_versions: vec![1],
+        rotation_chain: vec![],
     };
     identity.verifying_key()?;
     Ok(identity)

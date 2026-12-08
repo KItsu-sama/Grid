@@ -20,7 +20,7 @@ use crate::pairing::identity::DeviceId;
 /// Mirrors Tailscale's endpoint struct (endpoint.go:60-108).
 #[derive(Debug, Clone)]
 pub struct PeerEndpoint {
-    /// The peer's Grid DeviceId (SHA256 of their Ed25519 public key).
+    /// The peer's Grid DeviceId (derived from their genesis Ed25519 key). Advertised addresses are hints only.
     pub device_id: DeviceId,
     /// The peer's Ed25519 public key (for auth/signature verification).
     pub public_key: [u8; 32],
@@ -67,7 +67,7 @@ impl PeerEndpoint {
     pub fn set_best_addr(&mut self, addr: SocketAddr) {
         if self.best_addr != Some(addr) {
             tracing::debug!(
-                peer = hex::encode(&self.device_id[..4]),
+                peer = self.device_id.short(),
                 "new best addr: {}",
                 addr
             );
@@ -99,12 +99,12 @@ impl PeerEndpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pairing::identity::Identity;
+    use crate::pairing::identity::test_identity;
 
     #[test]
     fn best_addr_selection() {
-        let id = Identity::generate();
-        let mut ep = PeerEndpoint::new(id.device_id(), id.public_bytes());
+        let id = test_identity("peer");
+        let mut ep = PeerEndpoint::new(id.device_id(), id.public_key());
         assert!(ep.send_addr().is_none());
 
         let relay: SocketAddr = "1.2.3.4:3478".parse().unwrap();

@@ -1,4 +1,4 @@
-ï»¿# Setup Guide (Hardened v0.0.2)
+# Setup Guide ( v0.0.2)
 
 ## First-Time Installation (Seed Node)
 
@@ -26,7 +26,7 @@
 ## Joining Device
 
 ### Obtain Pairing Config from Seed
-Choose one of four onboarding methods (all end in same hardened protocol):
+Choose one of four onboarding methods (all end in same  protocol):
 
 #### 1. Discovery + Window (simplest)
 ```powershell
@@ -36,7 +36,7 @@ Choose one of four onboarding methods (all end in same hardened protocol):
 # On joining device
 .Grid.ps1 preflight
 .Grid.ps1 pair --window
-# SAS (8-digit code) displayed on both screens â€” compare and approve
+# SAS (8-digit code) displayed on both screens — compare and approve
 ```
 
 #### 2. QR Code
@@ -47,7 +47,7 @@ Choose one of four onboarding methods (all end in same hardened protocol):
 
 # On joining device
 .Grid.ps1 preflight
-# SAS displayed â€” compare and approve
+# SAS displayed — compare and approve
 ```
 
 #### 3. Manual Device ID
@@ -59,19 +59,19 @@ Choose one of four onboarding methods (all end in same hardened protocol):
 # On joining device
 .Grid.ps1 preflight
 .Grid.ps1 pair --device-id <DEVICE_ID>
-# SAS displayed â€” compare and approve
+# SAS displayed — compare and approve
 ```
 
 #### 4. Temporary Code
 ```powershell
 # On seed node
 .Grid.ps1 pair --code
-# Note the code (e.g., ABCD-EFGH, 40-bit, â‰¤2 min)
+# Note the code (e.g., ABCD-EFGH, 40-bit, =2 min)
 
 # On joining device
 .Grid.ps1 preflight
 .Grid.ps1 pair --code ABCD-EFGH
-# SAS displayed â€” compare and approve
+# SAS displayed — compare and approve
 ```
 
 ### Approve the Peer Device
@@ -86,17 +86,17 @@ Choose one of four onboarding methods (all end in same hardened protocol):
 .Grid.ps1 audit
 ```
 
-## Hardened Properties (v0.0.2)
+##  Properties (v0.0.2)
 
-- **Mutual TLS 1.3 only** â€” no TLS 1.2, no 0-RTT, no session resumption
-- **SAS verification** â€” 8-digit code from transcript + TLS exporter
-- **Four onboarding methods** â€” all end in same protocol
-- **Signed trust store** â€” `GRIDTS01` format; atomic 0600 writes; tombstones
-- **Secure file storage** â€” 0600, `O_NOFOLLOW`, `create_new`, fsync + atomic rename
-- **Zero secret leakage** â€” no `Serialize`/`Clone`, redacted `Debug`, zeroize-on-drop
-- **Discovery hardened** â€” port 41874 (not Syncthing's 21027), fixed signed packet
-- **Authorization layer** â€” typed permissions, operation registry, per-request checks
-- **Config hardening** â€” per-user config dir, `deny_unknown_fields`, hard bounds
+- **Mutual TLS 1.3 only** — no TLS 1.2, no 0-RTT, no session resumption
+- **SAS verification** — 8-digit code from transcript + TLS exporter
+- **Four onboarding methods** — all end in same protocol
+- **Signed trust store** — `GRIDTS01` format; atomic 0600 writes; tombstones
+- **Secure file storage** — 0600, `O_NOFOLLOW`, `create_new`, fsync + atomic rename
+- **Zero secret leakage** — no `Serialize`/`Clone`, redacted `Debug`, zeroize-on-drop
+- **Discovery ** — port 41874 (not Syncthing's 21027), fixed signed packet
+- **Authorization layer** — typed permissions, operation registry, per-request checks
+- **Config hardening** — per-user config dir, `deny_unknown_fields`, hard bounds
 
 ## Verification Checklist
 - `cargo test`: 141 passed / 0 failed

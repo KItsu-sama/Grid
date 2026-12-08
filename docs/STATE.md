@@ -1,27 +1,27 @@
 # STATE
 
 **Done:** v0.0.1 + v0.0.2 hardening. `cargo test`: 141 passed / 0 failed. Compiler warnings: none.
-**Active:** Documentation sync with `files/grid-hardened-source/grid` (this update: v0.0.2).
+**Active:** Documentation sync with `Grid` (this update: v0.0.2).
 **Blockers:** `cargo clippy` unavailable in build sandbox; `cargo audit` slow to build there.
 **Next actions:** run `cargo audit` + `cargo clippy --all-targets` locally; review `docs/SECURITY_AUDIT.md` §5 residual risks; wire `PairingManager` into runtime/CLI (`pending()`/`decide()`).
 **Verify checklist:** `cargo test` · `cargo test --test pairing_e2e` · on Windows: `cargo test` (secure_file Windows path untested).
 
 ## Documentation Sync (v0.0.2)
 
-This update synchronizes root `grid/docs/` with `files/grid-hardened-source/grid`:
+This update synchronizes root `grid/docs/` with `Grid`:
 
 | File | Source | Status |
 |------|--------|--------|
 | `v0.0.2.md` | `STATE.md`, `ROADMAP.md`, `PROJECT.md`, `docs/*` | Created |
 | `README.md` | `PROJECT.md`, `STATE.md` | Updated with v0.0.2 milestone |
-| `architecture.md` | `THREAT_MODEL.md`, `PROTOCOL.md`, `SECURITY_AUDIT.md` | Updated with hardened patterns |
+| `architecture.md` | `THREAT_MODEL.md`, `PROTOCOL.md`, `SECURITY_AUDIT.md` | Updated with  patterns |
 | `THREAT_MODEL.md` | `docs/THREAT_MODEL.md` | Created |
 | `PROTOCOL.md` | `docs/PROTOCOL.md` | Created |
 | `SECURITY_AUDIT.md` | `docs/SECURITY_AUDIT.md` | Created |
-| `pairing.md` | `docs/PROTOCOL.md` §3-4 | Updated with hardened protocol |
+| `pairing.md` | `docs/PROTOCOL.md` §3-4 | Updated with  protocol |
 | `v0.0.1-quickstart.md` | `STATE.md`, `PROTOCOL.md` | Updated to v0.0.2 quickstart |
 
-## Hardened Source Verification (from `files/grid-hardened-source/grid`)
+##  Source Verification (from `Grid`)
 
 | Check | Result |
 |-------|--------|

@@ -54,18 +54,18 @@ impl Connection {
         self.state = ConnectionState::Connecting;
         self.connect_attempts += 1;
         tracing::debug!(
-            peer = hex::encode(&self.peer.device_id[..4]),
+            peer = self.peer.device_id.short(),
             attempt = self.connect_attempts,
             "connecting"
         );
     }
 
-    /// Connection established.
+    /// Connection established. Requires proof of *authentication* (an
+    /// `AuthenticatedPeer` from the TLS layer) for exactly this peer; a socket
+    /// that merely opened, or that authenticated as someone else, never
+    /// reaches `Connected`. Returns whether the state changed.
     pub fn on_connected(&mut self, auth: &AuthenticatedPeer) -> bool {
-        if auth.device_id() != self.peer.device_id
-            || auth.public_key() != self.peer.public_key
-            || self.peer.expired
-        {
+        if auth.device_id() != self.peer.device_id || self.peer.expired {
             self.state = ConnectionState::Offline;
             return false;
         }
@@ -108,12 +108,17 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pairing::identity::Identity;
+    use crate::pairing::identity::test_identity;
+    use crate::pairing::trust::DomainId;
 
     fn test_conn() -> Connection {
-        let id = Identity::generate();
-        let ep = PeerEndpoint::new(id.device_id(), id.public_bytes());
+        let id = test_identity("peer");
+        let ep = PeerEndpoint::new(id.device_id(), id.public_key());
         Connection::new(ep)
+    }
+
+    fn auth_for(c: &Connection) -> AuthenticatedPeer {
+        AuthenticatedPeer::for_tests(c.peer.device_id, c.peer.public_key, vec![DomainId::generate()])
     }
 
     #[test]
@@ -125,9 +130,8 @@ mod tests {
         assert_eq!(c.state, ConnectionState::Connecting);
         assert_eq!(c.connect_attempts, 1);
 
-        let id = c.peer.device_id;
-        let key = c.peer.public_key;
-        assert!(c.on_connected(&AuthenticatedPeer::new(id, key)));
+        let a = auth_for(&c);
+        assert!(c.on_connected(&a));
         assert_eq!(c.state, ConnectionState::Connected);
         assert!(c.is_alive());
 
@@ -138,23 +142,24 @@ mod tests {
 
     #[test]
     fn heartbeat_timeout() {
-        let mut c = test_conn().with_heartbeat(Duration::from_secs(5), Duration::from_millis(10));
-        let id = c.peer.device_id;
-        let key = c.peer.public_key;
-        c.on_connected(&AuthenticatedPeer::new(id, key));
+        let mut c = test_conn().with_heartbeat(
+            Duration::from_secs(5),
+            Duration::from_millis(10),
+        );
+        let a = auth_for(&c);
+        c.on_connected(&a);
         assert!(c.is_alive());
         std::thread::sleep(Duration::from_millis(20));
         assert!(!c.is_alive());
     }
 
     #[test]
-    fn wrong_authenticated_peer_cannot_connect() {
+    fn authenticating_as_a_different_device_does_not_connect() {
         let mut c = test_conn();
-        let other = Identity::generate();
-        assert!(!c.on_connected(&AuthenticatedPeer::new(
-            other.device_id(),
-            other.public_bytes()
-        )));
+        c.connect();
+        let other = test_identity("other");
+        let wrong = AuthenticatedPeer::for_tests(other.device_id(), other.public_key(), vec![]);
+        assert!(!c.on_connected(&wrong));
         assert_eq!(c.state, ConnectionState::Offline);
     }
 }

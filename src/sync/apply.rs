@@ -27,7 +27,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::pairing::identity::PublicIdentity;
-use crate::storage::files::{TrustedPeer, load_trusted_peers};
+use crate::storage::cli_files::{TrustedPeer, load_trusted_peers};
 use crate::sync::manifest::{RELEASE_METADATA_FILE, ReleaseManifest, validate_project_name};
 use crate::sync::verify::verify_release;
 
@@ -155,12 +155,19 @@ pub fn apply_release(
 }
 
 fn peer_key(peer: &TrustedPeer) -> Result<VerifyingKey> {
-    PublicIdentity {
-        device_id: peer.device_id.clone(),
-        public_key_hex: peer.public_key_hex.clone(),
-    }
-    .verifying_key()
-    .context("invalid trusted peer key")
+    let identity = PublicIdentity {
+        device_id: peer.device_id.parse().map_err(|_| anyhow::anyhow!("invalid device ID"))?,
+        public_key: hex::decode(&peer.public_key_hex).map_err(|_| anyhow::anyhow!("invalid public key hex"))?.try_into().map_err(|_| anyhow::anyhow!("public key must be 32 bytes"))?,
+        identity_version: 1,
+        key_version: 1,
+        device_name: String::new(),
+        device_type: crate::pairing::identity::DeviceType::Other,
+        claimed_role: crate::pairing::identity::GridRole::Client,
+        created_at: 0,
+        protocol_versions: vec![1],
+        rotation_chain: vec![],
+    };
+    identity.verifying_key().context("invalid trusted peer key")
 }
 
 const INSTALLED_VERSION_FILE: &str = "installed-version.txt";

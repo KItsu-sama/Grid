@@ -3,12 +3,16 @@ pub mod broadcast;
 pub mod mdns;
 pub mod peer_cache;
 
-pub use broadcast::{Announce, LocalDiscovery, BROADCAST_INTERVAL, DEFAULT_PORT, MAGIC};
+pub use broadcast::{Announcement, DropReason, Hint, HintCache, LocalDiscovery, BROADCAST_INTERVAL, DEFAULT_PORT, MAGIC};
 pub use peer_cache::{Cache, CacheEntry, CachedFinder};
 
 use crate::pairing::identity::DeviceId;
 
 /// A Finder provides address lookups for a device.
+///
+/// **Results are hints, not facts.** An address returned here may belong to an
+/// attacker; callers must authenticate the peer (network::tls) before sending
+/// anything sensitive, and must treat names/ids learned here as unverified.
 ///
 /// Pattern source: Syncthing lib/discover/discover.go:18-23 (Finder interface).
 pub trait Finder: Send + Sync {

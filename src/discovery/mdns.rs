@@ -5,8 +5,10 @@
 //      - device_id=<hex>
 //      - pubkey=<hex>
 //      - version=<semver>
+//      (NO secrets, tokens or device names in TXT records; they are broadcast to the whole LAN.)
 //   2. Browse for _grid._tcp.local services
-//   3. Resolve discovered services -> SocketAddr -> feed peer_cache
+//   3. Resolve discovered services -> SocketAddr -> feed peer_cache as an UNTRUSTED HINT
+//      (bounded, rate-limited, never authoritative; see broadcast.rs for the rules).
 //
 // NOTE: Add mdns-sd crate to Cargo.toml.
 // NOTE: Study Syncthing lib/discover/local.go for multicast patterns

@@ -1,9 +1,19 @@
-// pairing: Establish trust between devices.
+// pairing: establish and maintain trust between devices.
+//
+// Layering (each layer is a separate security decision):
+//   discovery  -> untrusted hints only
+//   network    -> authenticates a *transport peer* (mTLS, Grid identity binding)
+//   pairing    -> turns an authenticated-but-unknown peer into a trusted one,
+//                 only after a human verified the SAS and approved
+//   authorization -> decides what a trusted peer may do, per request
+//
+// Design diagram and wire protocol: docs/PROTOCOL.md
 pub mod approval;
 pub mod code;
 pub mod handshake;
 pub mod identity;
 pub mod manager;
+pub mod protocol;
 pub mod qr;
 pub mod ratelimit;
 pub mod revocation;
@@ -12,7 +22,8 @@ pub mod token;
 pub mod trust;
 pub mod wire;
 
-pub use identity::{DeviceId, Identity, verify_signature};
+pub use identity::{DeviceId, Identity, PublicIdentity, SigContext, verify};
+pub use state::PairingState;
 pub use trust::TrustStore;
 
 // NOTE: PairingState lifecycle:

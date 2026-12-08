@@ -28,7 +28,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use crate::pairing::identity::Identity;
+use crate::pairing::identity::{Identity, SigContext, verify as verify_identity_signature};
 
 pub const MAX_FILE_SIZE: u64 = 256 * 1024 * 1024;
 pub const MAX_RELEASE_SIZE: u64 = 2 * 1024 * 1024 * 1024;
@@ -101,12 +101,12 @@ impl ReleaseManifest {
             format: 1,
             project,
             version,
-            publisher_device_id: hex::encode(identity.device_id()),
+            publisher_device_id: identity.device_id_hex(),
             files,
             signature: String::new(),
         };
-        let signature = identity.sign(&manifest.signing_bytes()?);
-        manifest.signature = hex::encode(signature.to_bytes());
+        let signature = identity.sign_simple(&manifest.signing_bytes()?);
+        manifest.signature = hex::encode(signature.as_ref());
         Ok(manifest)
     }
 
@@ -259,15 +259,22 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// Verify the request-auth-context signature. The caller must resolve `key`
+/// from the trusted publisher record matching `publisher_device_id`.
 pub fn verify_release_signature(manifest: &ReleaseManifest, key: &VerifyingKey) -> Result<()> {
-    let expected_id = hex::encode(Sha256::digest(key.as_bytes()));
-    if manifest.publisher_device_id != expected_id {
-        bail!("release publisher ID does not match its public key");
+    let signature: [u8; 64] = hex::decode(&manifest.signature)
+        .context("invalid release signature encoding")?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("release signature must be 64 bytes"))?;
+    if !verify_identity_signature(
+        key.as_bytes(),
+        SigContext::RequestAuth,
+        &manifest.signing_bytes()?,
+        &signature,
+    ) {
+        bail!("release signature verification failed");
     }
-    let signature = ed25519_dalek::Signature::from_slice(&hex::decode(&manifest.signature)?)
-        .context("invalid release signature")?;
-    key.verify_strict(&manifest.signing_bytes()?, &signature)
-        .context("release signature verification failed")
+    Ok(())
 }
 
 #[cfg(test)]
@@ -295,7 +302,7 @@ mod tests {
 
     #[test]
     fn release_manifest_signature_detects_changes() {
-        let identity = Identity::generate();
+        let identity = Identity::generate_default().unwrap();
         let mut release = ReleaseManifest::sign(
             &identity,
             "demo".into(),
@@ -312,11 +319,15 @@ mod tests {
 
         release.version = "124".into();
         assert!(verify_release_signature(&release, &identity.verifying_key()).is_err());
+
+        release.version = "123".into();
+        release.publisher_device_id = "00".repeat(32);
+        assert!(verify_release_signature(&release, &identity.verifying_key()).is_err());
     }
 
     #[test]
     fn release_manifest_rejects_unsafe_paths() {
-        let identity = Identity::generate();
+        let identity = Identity::generate_default().unwrap();
         let file = ReleaseFile {
             path: "../outside.txt".into(),
             size: 1,

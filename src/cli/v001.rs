@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::network::protocol;
 use crate::pairing::identity::PublicIdentity;
-use crate::storage::files::{self, TrustedPeer};
+use crate::storage::cli_files::{self as files, TrustedPeer};
 use crate::sync::apply;
 use crate::sync::manifest::{ReleaseManifest, collect_release_files, validate_project_name};
 
@@ -146,6 +146,6 @@ pub fn run() -> Result<()> {
 
 fn print_identity(identity: &crate::pairing::identity::Identity) {
     let public = PublicIdentity::from_identity(identity);
-    println!("Device ID: {}", public.device_id);
-    println!("Public key: {}", public.public_key_hex);
+    println!("Device ID: {}", public.device_id_hex());
+    println!("Public key: {}", public.public_key_hex());
 }

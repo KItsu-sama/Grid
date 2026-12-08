@@ -29,9 +29,11 @@ impl HeartbeatTracker {
         }
     }
 
-    /// Record that we heard from a peer.
-    pub fn record(&mut self, auth: &AuthenticatedPeer) {
-        self.last_seen.insert(auth.device_id(), Instant::now());
+    /// Record that we heard from a peer. Takes proof of authentication so an
+    /// unauthenticated packet (spoofed source, forged id) can never mark a
+    /// device "online".
+    pub fn record(&mut self, peer: &AuthenticatedPeer) {
+        self.last_seen.insert(peer.device_id(), Instant::now());
     }
 
     /// Whether the peer is currently online.
@@ -74,18 +76,20 @@ impl HeartbeatTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pairing::identity::Identity;
+    use crate::pairing::identity::test_identity;
 
     #[test]
     fn online_then_offline() {
-        let id = Identity::generate().device_id();
-        let mut hb = HeartbeatTracker::new(Duration::from_secs(5), Duration::from_millis(10));
+        let ident = test_identity("p");
+        let id = ident.device_id();
+        let ap = AuthenticatedPeer::for_tests(id, ident.public_key(), vec![]);
+        let mut hb = HeartbeatTracker::new(
+            Duration::from_secs(5),
+            Duration::from_millis(10),
+        );
         assert!(hb.is_offline(&id));
 
-        let identity = Identity::generate();
-        let auth = AuthenticatedPeer::new(identity.device_id(), identity.public_bytes());
-        let id = auth.device_id();
-        hb.record(&auth);
+        hb.record(&ap);
         assert!(hb.is_online(&id));
         assert_eq!(hb.online_peers().len(), 1);
 

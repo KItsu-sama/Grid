@@ -1,6 +1,14 @@
 //! Explicit pairing state machine. Every legal transition is listed in
-//! [`PairingState::apply`]; anything not listed is an error. Terminal states
-//! represent completed attempts and cannot be revived by later events.
+//! [`PairingState::apply`]; **anything not listed is an error**, and callers
+//! treat an error as a protocol violation (fail closed).
+//!
+//! ```text
+//!  Unpaired -> Discovered -> PairingPending -> AwaitingApproval -> Paired -> Authenticated
+//!                 |               |                  |               |            |
+//!               Expired    Rejected/Failed/Expired  (same)        Revoked      Revoked / (Disconnected -> Paired)
+//! ```
+//! Terminal states (`Expired`, `Rejected`, `Revoked`, `Failed`) accept no
+//! events: a new attempt is a *new session*, never a resurrection.
 
 use serde::{Deserialize, Serialize};
 
@@ -35,7 +43,7 @@ pub enum PairingEvent {
     Revoke,
 }
 
-#[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("invalid pairing transition {from:?} --{event:?}-->")]
 pub struct InvalidTransition {
     pub from: PairingState,
@@ -55,7 +63,6 @@ impl PairingState {
         Self::Revoked,
         Self::Failed,
     ];
-
     pub const EVENTS: [PairingEvent; 13] = [
         PairingEvent::Discover,
         PairingEvent::StartPairing,
@@ -73,17 +80,13 @@ impl PairingState {
     ];
 
     pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Expired | Self::Rejected | Self::Revoked | Self::Failed
-        )
+        matches!(self, Self::Expired | Self::Rejected | Self::Revoked | Self::Failed)
     }
 
-    pub fn apply(self, event: PairingEvent) -> Result<Self, InvalidTransition> {
+    pub fn apply(self, ev: PairingEvent) -> Result<PairingState, InvalidTransition> {
         use PairingEvent as E;
         use PairingState as S;
-
-        let next = match (self, event) {
+        let next = match (self, ev) {
             (S::Unpaired, E::Discover) => S::Discovered,
             (S::Discovered, E::StartPairing) => S::PairingPending,
             (S::PairingPending, E::ProofsVerified) => S::AwaitingApproval,
@@ -92,9 +95,7 @@ impl PairingState {
             (S::Authenticated, E::AuthSucceeded) => S::Authenticated,
             (S::Authenticated, E::Disconnected) => S::Paired,
             (S::Discovered | S::PairingPending | S::AwaitingApproval, E::Timeout) => S::Expired,
-            (S::PairingPending | S::AwaitingApproval, E::LocalReject | E::PeerReject) => {
-                S::Rejected
-            }
+            (S::PairingPending | S::AwaitingApproval, E::LocalReject | E::PeerReject) => S::Rejected,
             (
                 S::PairingPending | S::AwaitingApproval,
                 E::SasMismatch | E::ProofInvalid | E::ProtocolViolation,
@@ -109,77 +110,60 @@ impl PairingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
-    fn legal_transition(from: PairingState, event: PairingEvent) -> bool {
+    fn legal() -> HashSet<(PairingState, PairingEvent)> {
         use PairingEvent as E;
         use PairingState as S;
-
-        matches!(
-            (from, event),
-            (S::Unpaired, E::Discover)
-                | (S::Discovered, E::StartPairing)
-                | (S::PairingPending, E::ProofsVerified)
-                | (S::AwaitingApproval, E::BothApproved)
-                | (S::Paired, E::AuthSucceeded)
-                | (S::Authenticated, E::AuthSucceeded)
-                | (S::Authenticated, E::Disconnected)
-                | (S::Discovered, E::Timeout)
-                | (S::PairingPending, E::Timeout)
-                | (S::AwaitingApproval, E::Timeout)
-                | (S::Paired, E::Revoke)
-                | (S::Authenticated, E::Revoke)
-        ) || (matches!(from, S::PairingPending | S::AwaitingApproval)
-            && matches!(event, E::LocalReject | E::PeerReject))
-            || (matches!(from, S::PairingPending | S::AwaitingApproval)
-                && matches!(
-                    event,
-                    E::SasMismatch | E::ProofInvalid | E::ProtocolViolation
-                ))
-    }
-
-    #[test]
-    fn all_state_event_pairs_are_validated() {
-        for state in PairingState::ALL {
-            for event in PairingState::EVENTS {
-                assert_eq!(
-                    state.apply(event).is_ok(),
-                    legal_transition(state, event),
-                    "{state:?} --{event:?}-->"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn terminal_states_accept_no_events() {
-        for state in [
-            PairingState::Expired,
-            PairingState::Rejected,
-            PairingState::Revoked,
-            PairingState::Failed,
+        let mut s = HashSet::new();
+        for t in [
+            (S::Unpaired, E::Discover),
+            (S::Discovered, E::StartPairing),
+            (S::PairingPending, E::ProofsVerified),
+            (S::AwaitingApproval, E::BothApproved),
+            (S::Paired, E::AuthSucceeded),
+            (S::Authenticated, E::AuthSucceeded),
+            (S::Authenticated, E::Disconnected),
+            (S::Discovered, E::Timeout),
+            (S::PairingPending, E::Timeout),
+            (S::AwaitingApproval, E::Timeout),
+            (S::Paired, E::Revoke),
+            (S::Authenticated, E::Revoke),
         ] {
-            for event in PairingState::EVENTS {
-                assert!(state.apply(event).is_err());
+            s.insert(t);
+        }
+        for st in [S::PairingPending, S::AwaitingApproval] {
+            for e in [E::LocalReject, E::PeerReject, E::SasMismatch, E::ProofInvalid, E::ProtocolViolation] {
+                s.insert((st, e));
+            }
+        }
+        s
+    }
+
+    /// Exhaustive: every (state, event) pair outside the table must fail.
+    #[test]
+    fn only_listed_transitions_succeed() {
+        let legal = legal();
+        for s in PairingState::ALL {
+            for e in PairingState::EVENTS {
+                assert_eq!(s.apply(e).is_ok(), legal.contains(&(s, e)), "{s:?} + {e:?}");
             }
         }
     }
 
     #[test]
-    fn approval_cannot_be_skipped() {
-        assert!(
-            PairingState::PairingPending
-                .apply(PairingEvent::BothApproved)
-                .is_err()
-        );
-        assert!(
-            PairingState::Discovered
-                .apply(PairingEvent::BothApproved)
-                .is_err()
-        );
-        assert!(
-            PairingState::Unpaired
-                .apply(PairingEvent::AuthSucceeded)
-                .is_err()
-        );
+    fn terminal_states_accept_nothing() {
+        for s in PairingState::ALL.into_iter().filter(|s| s.is_terminal()) {
+            for e in PairingState::EVENTS {
+                assert!(s.apply(e).is_err(), "{s:?} must be terminal");
+            }
+        }
+    }
+
+    #[test]
+    fn cannot_skip_approval() {
+        assert!(PairingState::PairingPending.apply(PairingEvent::BothApproved).is_err());
+        assert!(PairingState::Discovered.apply(PairingEvent::BothApproved).is_err());
+        assert!(PairingState::Unpaired.apply(PairingEvent::AuthSucceeded).is_err());
     }
 }

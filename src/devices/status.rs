@@ -5,8 +5,9 @@
 // These three enums are independent: PairingState is persistent trust,
 // ConnectionState is runtime reachability, SyncState is per-transfer.
 
-pub use crate::pairing::state::{PairingEvent, PairingState};
 use serde::{Deserialize, Serialize};
+
+pub use crate::pairing::state::PairingState;
 
 /// Runtime connection state (changes independently of pairing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

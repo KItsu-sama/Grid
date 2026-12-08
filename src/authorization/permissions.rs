@@ -108,11 +108,7 @@ pub fn normalize_abs(path: &str) -> Result<String, PathError> {
         }
     }
     let joined = parts.join("/");
-    Ok(if is_unix_abs {
-        format!("/{joined}")
-    } else {
-        joined
-    })
+    Ok(if is_unix_abs { format!("/{joined}") } else { joined })
 }
 
 impl FileScope {
@@ -130,16 +126,10 @@ impl FileScope {
     /// `/data-private`). Callers that touch the filesystem must additionally
     /// canonicalise to defeat symlink escapes (see `authorization::ops`).
     pub fn allows(&self, path: &str) -> bool {
-        let Ok(p) = normalize_abs(path) else {
-            return false;
-        };
+        let Ok(p) = normalize_abs(path) else { return false };
         let win = p.as_bytes().get(1) == Some(&b':');
         self.0.iter().any(|root| {
-            let (p, r) = if win {
-                (p.to_lowercase(), root.to_lowercase())
-            } else {
-                (p.clone(), root.clone())
-            };
+            let (p, r) = if win { (p.to_lowercase(), root.to_lowercase()) } else { (p.clone(), root.clone()) };
             p == r || p.starts_with(&format!("{}/", r.trim_end_matches('/')))
         })
     }

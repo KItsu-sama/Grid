@@ -1,7 +1,11 @@
-//! Length-prefixed, size-capped, timeout-bounded pairing framing.
+//! Framing and strict decoding of pairing messages.
+//!
+//! Frame = `u32 big-endian length | JSON`. The length is checked against
+//! [`MAX_FRAME`] *before* any allocation; unknown fields are rejected;
+//! timeouts are applied by the async helpers so a stalled peer cannot pin a
+//! pairing slot.
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use super::protocol::Message;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -20,50 +24,43 @@ pub enum WireError {
     Timeout,
 }
 
-pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>, WireError> {
-    let body = serde_json::to_vec(message).map_err(|_| WireError::Malformed)?;
+pub fn encode(msg: &Message) -> Result<Vec<u8>, WireError> {
+    let body = serde_json::to_vec(msg).map_err(|_| WireError::Malformed)?;
     if body.len() > MAX_FRAME {
         return Err(WireError::TooLarge);
     }
-    let mut frame = (body.len() as u32).to_be_bytes().to_vec();
-    frame.extend_from_slice(&body);
-    Ok(frame)
+    let mut out = (body.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(&body);
+    Ok(out)
 }
 
-pub fn decode_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, WireError> {
+pub fn decode_body(body: &[u8]) -> Result<Message, WireError> {
     if body.len() > MAX_FRAME {
         return Err(WireError::TooLarge);
     }
     serde_json::from_slice(body).map_err(|_| WireError::Malformed)
 }
 
-pub async fn read_message<T: DeserializeOwned, R: AsyncRead + Unpin>(
-    reader: &mut R,
-) -> Result<T, WireError> {
-    let operation = async {
-        let mut length = [0u8; 4];
-        reader.read_exact(&mut length).await?;
-        let length = u32::from_be_bytes(length) as usize;
-        if length == 0 || length > MAX_FRAME {
+pub async fn read_message<R: AsyncRead + Unpin>(r: &mut R) -> Result<Message, WireError> {
+    let fut = async {
+        let mut len = [0u8; 4];
+        r.read_exact(&mut len).await?;
+        let n = u32::from_be_bytes(len) as usize;
+        if n == 0 || n > MAX_FRAME {
             return Err(WireError::TooLarge);
         }
-        let mut body = vec![0u8; length];
-        reader.read_exact(&mut body).await?;
+        let mut body = vec![0u8; n];
+        r.read_exact(&mut body).await?;
         decode_body(&body)
     };
-    tokio::time::timeout(IO_TIMEOUT, operation)
-        .await
-        .map_err(|_| WireError::Timeout)?
+    tokio::time::timeout(IO_TIMEOUT, fut).await.map_err(|_| WireError::Timeout)?
 }
 
-pub async fn write_message<T: Serialize, W: AsyncWrite + Unpin>(
-    writer: &mut W,
-    message: &T,
-) -> Result<(), WireError> {
-    let frame = encode(message)?;
+pub async fn write_message<W: AsyncWrite + Unpin>(w: &mut W, msg: &Message) -> Result<(), WireError> {
+    let frame = encode(msg)?;
     tokio::time::timeout(IO_TIMEOUT, async {
-        writer.write_all(&frame).await?;
-        writer.flush().await
+        w.write_all(&frame).await?;
+        w.flush().await
     })
     .await
     .map_err(|_| WireError::Timeout)??;
@@ -75,22 +72,25 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn oversize_and_zero_length_frames_are_rejected() {
-        let mut oversize = std::io::Cursor::new(u32::MAX.to_be_bytes().to_vec());
-        assert!(matches!(
-            read_message::<serde_json::Value, _>(&mut oversize).await,
-            Err(WireError::TooLarge)
-        ));
+    async fn oversize_and_zero_length_frames_rejected_before_allocation() {
+        let mut big = std::io::Cursor::new((u32::MAX).to_be_bytes().to_vec());
+        assert!(matches!(read_message(&mut big).await, Err(WireError::TooLarge)));
         let mut zero = std::io::Cursor::new(0u32.to_be_bytes().to_vec());
-        assert!(matches!(
-            read_message::<serde_json::Value, _>(&mut zero).await,
-            Err(WireError::TooLarge)
-        ));
+        assert!(matches!(read_message(&mut zero).await, Err(WireError::TooLarge)));
+        let mut trunc = std::io::Cursor::new(vec![0, 0, 0, 10, b'{']);
+        assert!(read_message(&mut trunc).await.is_err());
     }
 
     #[test]
-    fn encode_rejects_values_larger_than_the_limit() {
-        let value = vec![0u8; MAX_FRAME + 1];
-        assert!(matches!(encode(&value), Err(WireError::TooLarge)));
+    fn garbage_and_unknown_fields_rejected() {
+        assert!(decode_body(b"not json").is_err());
+        assert!(decode_body(br#"{"type":"abort","session_id":"00","code":"x"}"#).is_err());
+        assert!(decode_body(br#"{"type":"nonsense"}"#).is_err());
+        let mut s = 0xdead_beef_u64;
+        for _ in 0..3000 {
+            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+            let v: Vec<u8> = (0..(s % 200) as usize).map(|i| (s >> (i % 7)) as u8).collect();
+            let _ = decode_body(&v);
+        }
     }
 }

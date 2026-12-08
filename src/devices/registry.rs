@@ -14,22 +14,15 @@ use std::time::SystemTime;
 use crate::pairing::identity::DeviceId;
 
 use super::metadata::DeviceMetadata;
-use super::status::{ConnectionState, SyncState};
-use crate::pairing::state::{InvalidTransition, PairingEvent, PairingState};
-
-#[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
-pub enum RegistryPairingError {
-    #[error("device is not in the registry")]
-    UnknownDevice,
-    #[error("{0}")]
-    InvalidTransition(#[from] InvalidTransition),
-}
+use super::status::{ConnectionState, PairingState, SyncState};
 
 /// A full record for a known device.
 #[derive(Debug, Clone)]
 pub struct DeviceRecord {
     pub id: DeviceId,
     pub metadata: DeviceMetadata,
+    /// Private: only changes through `apply_pairing_event`, which enforces the
+    /// state machine. The registry is a *view*; the trust store is authoritative.
     pairing: PairingState,
     pub connection: ConnectionState,
     pub sync: SyncState,
@@ -37,6 +30,20 @@ pub struct DeviceRecord {
 }
 
 impl DeviceRecord {
+    pub fn pairing(&self) -> PairingState {
+        self.pairing
+    }
+
+    /// Drive the pairing state machine; illegal transitions are errors and
+    /// leave the state untouched.
+    pub fn apply_pairing_event(
+        &mut self,
+        ev: crate::pairing::state::PairingEvent,
+    ) -> Result<PairingState, crate::pairing::state::InvalidTransition> {
+        self.pairing = self.pairing.apply(ev)?;
+        Ok(self.pairing)
+    }
+
     pub fn new(id: DeviceId, metadata: DeviceMetadata) -> Self {
         Self {
             id,
@@ -46,19 +53,6 @@ impl DeviceRecord {
             sync: SyncState::Idle,
             last_seen: None,
         }
-    }
-
-    pub fn pairing_state(&self) -> PairingState {
-        self.pairing
-    }
-
-    pub fn apply_pairing_event(
-        &mut self,
-        event: PairingEvent,
-    ) -> Result<PairingState, InvalidTransition> {
-        let next = self.pairing.apply(event)?;
-        self.pairing = next;
-        Ok(next)
     }
 }
 
@@ -104,20 +98,6 @@ impl DeviceRegistry {
         self.devices.values().filter(move |r| r.pairing == state)
     }
 
-    pub fn apply_pairing_event(
-        &mut self,
-        id: &DeviceId,
-        event: PairingEvent,
-    ) -> Result<PairingState, RegistryPairingError> {
-        let record = self
-            .devices
-            .get_mut(id)
-            .ok_or(RegistryPairingError::UnknownDevice)?;
-        record
-            .apply_pairing_event(event)
-            .map_err(RegistryPairingError::InvalidTransition)
-    }
-
     /// Devices currently connected.
     pub fn connected(&self) -> impl Iterator<Item = &DeviceRecord> {
         self.devices
@@ -137,11 +117,12 @@ impl DeviceRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pairing::Identity;
+    use crate::pairing::identity::test_identity;
+    use crate::pairing::state::PairingEvent;
 
     #[test]
     fn registry_crud() {
-        let id = Identity::generate();
+        let id = test_identity("t");
         let dev_id = id.device_id();
         let meta = DeviceMetadata::new("test", "linux", "0.1.0");
 
@@ -152,24 +133,13 @@ mod tests {
         assert_eq!(reg.len(), 1);
         assert!(reg.get(&dev_id).is_some());
 
-        assert_eq!(
-            reg.apply_pairing_event(&dev_id, PairingEvent::Discover),
-            Ok(PairingState::Discovered)
-        );
-        assert_eq!(
-            reg.apply_pairing_event(&dev_id, PairingEvent::StartPairing),
-            Ok(PairingState::PairingPending)
-        );
-        assert_eq!(
-            reg.apply_pairing_event(&dev_id, PairingEvent::ProofsVerified),
-            Ok(PairingState::AwaitingApproval)
-        );
-        assert_eq!(
-            reg.apply_pairing_event(&dev_id, PairingEvent::BothApproved),
-            Ok(PairingState::Paired)
-        );
-
         let rec = reg.get_mut(&dev_id).unwrap();
+        // cannot jump straight to Paired
+        assert!(rec.apply_pairing_event(PairingEvent::BothApproved).is_err());
+        assert_eq!(rec.pairing(), PairingState::Unpaired);
+        for ev in [PairingEvent::Discover, PairingEvent::StartPairing, PairingEvent::ProofsVerified, PairingEvent::BothApproved] {
+            rec.apply_pairing_event(ev).unwrap();
+        }
         rec.connection = ConnectionState::Connected;
 
         assert_eq!(reg.connected().count(), 1);
@@ -177,37 +147,5 @@ mod tests {
 
         reg.remove(&dev_id);
         assert!(reg.is_empty());
-    }
-
-    #[test]
-    fn registry_rejects_illegal_pairing_transition() {
-        let id = Identity::generate().device_id();
-        let mut reg = DeviceRegistry::new();
-        reg.insert(DeviceRecord::new(
-            id,
-            DeviceMetadata::new("test", "linux", "0.1.0"),
-        ));
-
-        assert_eq!(
-            reg.apply_pairing_event(&id, PairingEvent::BothApproved),
-            Err(RegistryPairingError::InvalidTransition(InvalidTransition {
-                from: PairingState::Unpaired,
-                event: PairingEvent::BothApproved,
-            }))
-        );
-        assert_eq!(
-            reg.get(&id).unwrap().pairing_state(),
-            PairingState::Unpaired
-        );
-    }
-
-    #[test]
-    fn unknown_device_cannot_transition() {
-        let id = Identity::generate().device_id();
-        let mut reg = DeviceRegistry::new();
-        assert_eq!(
-            reg.apply_pairing_event(&id, PairingEvent::Discover),
-            Err(RegistryPairingError::UnknownDevice)
-        );
     }
 }

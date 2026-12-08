@@ -24,11 +24,7 @@ pub struct DeviceMetadata {
 }
 
 impl DeviceMetadata {
-    pub fn new(
-        name: impl Into<String>,
-        platform: impl Into<String>,
-        version: impl Into<String>,
-    ) -> Self {
+    pub fn new(name: impl Into<String>, platform: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             platform: platform.into(),
@@ -53,7 +49,8 @@ mod tests {
 
     #[test]
     fn metadata_roundtrip() {
-        let m = DeviceMetadata::new("laptop", "windows-x86_64", "0.1.0").with_capability("sync");
+        let m = DeviceMetadata::new("laptop", "windows-x86_64", "0.1.0")
+            .with_capability("sync");
         let json = serde_json::to_string(&m).unwrap();
         let back: DeviceMetadata = serde_json::from_str(&json).unwrap();
         assert_eq!(m, back);
