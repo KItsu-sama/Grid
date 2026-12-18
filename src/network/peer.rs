@@ -66,11 +66,7 @@ impl PeerEndpoint {
     /// Matches Tailscale setBestAddrLocked (endpoint.go:139-158).
     pub fn set_best_addr(&mut self, addr: SocketAddr) {
         if self.best_addr != Some(addr) {
-            tracing::debug!(
-                peer = self.device_id.short(),
-                "new best addr: {}",
-                addr
-            );
+            tracing::debug!(peer = self.device_id.short(), "new best addr: {}", addr);
             self.best_addr = Some(addr);
         }
     }

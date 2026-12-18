@@ -26,7 +26,14 @@ pub struct AuditEvent {
 
 impl AuditEvent {
     pub fn new(ts: u64, kind: &str, outcome: Outcome) -> Self {
-        Self { ts, kind: kind.to_owned(), actor: None, subject: None, outcome, detail: String::new() }
+        Self {
+            ts,
+            kind: kind.to_owned(),
+            actor: None,
+            subject: None,
+            outcome,
+            detail: String::new(),
+        }
     }
     pub fn actor(mut self, id: DeviceId) -> Self {
         self.actor = Some(id);
@@ -55,7 +62,10 @@ impl MemoryAudit {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
     pub fn count(&self, kind: &str, outcome: Outcome) -> usize {
-        self.events().iter().filter(|e| e.kind == kind && e.outcome == outcome).count()
+        self.events()
+            .iter()
+            .filter(|e| e.kind == kind && e.outcome == outcome)
+            .count()
     }
 }
 impl AuditSink for MemoryAudit {
@@ -68,7 +78,9 @@ impl AuditSink for MemoryAudit {
 pub struct FileAudit(Mutex<std::fs::File>);
 impl FileAudit {
     pub fn open(path: &std::path::Path) -> Result<Self, crate::storage::secure_file::StorageError> {
-        Ok(Self(Mutex::new(crate::storage::secure_file::open_append_private(path)?)))
+        Ok(Self(Mutex::new(
+            crate::storage::secure_file::open_append_private(path)?,
+        )))
     }
 }
 impl AuditSink for FileAudit {

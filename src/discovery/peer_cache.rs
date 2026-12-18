@@ -54,7 +54,9 @@ impl Cache {
     /// Insert, sanitising and bounding the entry. Existing ids may always be
     /// updated; *new* ids are refused once the table is full.
     pub fn set(&self, id: DeviceId, mut entry: CacheEntry) -> bool {
-        entry.addresses.retain(|a| a.len() <= MAX_ADDR_LEN && !a.chars().any(|c| c.is_control()));
+        entry
+            .addresses
+            .retain(|a| a.len() <= MAX_ADDR_LEN && !a.chars().any(|c| c.is_control()));
         entry.addresses.truncate(MAX_ADDRS_PER_ENTRY);
         let mut g = self.lock();
         if g.len() >= MAX_ENTRIES && !g.contains_key(&id) {
@@ -114,9 +116,7 @@ impl CachedFinder {
                 tracing::debug!(id = %id.short(), "cached discovery hit");
                 return Some(entry.addresses);
             }
-            let valid = entry
-                .valid_until
-                .map_or(false, |v| Instant::now() < v)
+            let valid = entry.valid_until.map_or(false, |v| Instant::now() < v)
                 || entry.when.elapsed() < self.neg_cache_time;
             if !entry.found && valid {
                 tracing::debug!(id = %id.short(), "negative cache hit");
@@ -172,7 +172,13 @@ mod tests {
     #[test]
     fn cache_is_bounded_and_sanitises_addresses() {
         let c = Cache::new();
-        let mk = |a: Vec<String>| CacheEntry { addresses: a, when: Instant::now(), found: true, valid_until: None, instance_id: None };
+        let mk = |a: Vec<String>| CacheEntry {
+            addresses: a,
+            when: Instant::now(),
+            found: true,
+            valid_until: None,
+            instance_id: None,
+        };
         let mut stored = 0;
         for i in 0..(MAX_ENTRIES + 10) {
             let mut b = [0u8; 32];
@@ -186,7 +192,13 @@ mod tests {
         let id = test_identity("x").device_id();
         let _ = id;
         let existing = DeviceId::from_bytes([0u8; 32]);
-        assert!(c.set(existing, mk(vec!["x".repeat(500), "bad\n".into(), "ok:1".into()])));
-        assert_eq!(c.get(&existing).unwrap().addresses, vec!["ok:1".to_string()]);
+        assert!(c.set(
+            existing,
+            mk(vec!["x".repeat(500), "bad\n".into(), "ok:1".into()])
+        ));
+        assert_eq!(
+            c.get(&existing).unwrap().addresses,
+            vec!["ok:1".to_string()]
+        );
     }
 }

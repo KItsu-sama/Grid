@@ -53,10 +53,15 @@ pub async fn read_message<R: AsyncRead + Unpin>(r: &mut R) -> Result<Message, Wi
         r.read_exact(&mut body).await?;
         decode_body(&body)
     };
-    tokio::time::timeout(IO_TIMEOUT, fut).await.map_err(|_| WireError::Timeout)?
+    tokio::time::timeout(IO_TIMEOUT, fut)
+        .await
+        .map_err(|_| WireError::Timeout)?
 }
 
-pub async fn write_message<W: AsyncWrite + Unpin>(w: &mut W, msg: &Message) -> Result<(), WireError> {
+pub async fn write_message<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    msg: &Message,
+) -> Result<(), WireError> {
     let frame = encode(msg)?;
     tokio::time::timeout(IO_TIMEOUT, async {
         w.write_all(&frame).await?;
@@ -74,9 +79,15 @@ mod tests {
     #[tokio::test]
     async fn oversize_and_zero_length_frames_rejected_before_allocation() {
         let mut big = std::io::Cursor::new((u32::MAX).to_be_bytes().to_vec());
-        assert!(matches!(read_message(&mut big).await, Err(WireError::TooLarge)));
+        assert!(matches!(
+            read_message(&mut big).await,
+            Err(WireError::TooLarge)
+        ));
         let mut zero = std::io::Cursor::new(0u32.to_be_bytes().to_vec());
-        assert!(matches!(read_message(&mut zero).await, Err(WireError::TooLarge)));
+        assert!(matches!(
+            read_message(&mut zero).await,
+            Err(WireError::TooLarge)
+        ));
         let mut trunc = std::io::Cursor::new(vec![0, 0, 0, 10, b'{']);
         assert!(read_message(&mut trunc).await.is_err());
     }
@@ -88,8 +99,12 @@ mod tests {
         assert!(decode_body(br#"{"type":"nonsense"}"#).is_err());
         let mut s = 0xdead_beef_u64;
         for _ in 0..3000 {
-            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
-            let v: Vec<u8> = (0..(s % 200) as usize).map(|i| (s >> (i % 7)) as u8).collect();
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let v: Vec<u8> = (0..(s % 200) as usize)
+                .map(|i| (s >> (i % 7)) as u8)
+                .collect();
             let _ = decode_body(&v);
         }
     }

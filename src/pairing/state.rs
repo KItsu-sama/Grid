@@ -80,7 +80,10 @@ impl PairingState {
     ];
 
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Expired | Self::Rejected | Self::Revoked | Self::Failed)
+        matches!(
+            self,
+            Self::Expired | Self::Rejected | Self::Revoked | Self::Failed
+        )
     }
 
     pub fn apply(self, ev: PairingEvent) -> Result<PairingState, InvalidTransition> {
@@ -95,7 +98,9 @@ impl PairingState {
             (S::Authenticated, E::AuthSucceeded) => S::Authenticated,
             (S::Authenticated, E::Disconnected) => S::Paired,
             (S::Discovered | S::PairingPending | S::AwaitingApproval, E::Timeout) => S::Expired,
-            (S::PairingPending | S::AwaitingApproval, E::LocalReject | E::PeerReject) => S::Rejected,
+            (S::PairingPending | S::AwaitingApproval, E::LocalReject | E::PeerReject) => {
+                S::Rejected
+            }
             (
                 S::PairingPending | S::AwaitingApproval,
                 E::SasMismatch | E::ProofInvalid | E::ProtocolViolation,
@@ -133,7 +138,13 @@ mod tests {
             s.insert(t);
         }
         for st in [S::PairingPending, S::AwaitingApproval] {
-            for e in [E::LocalReject, E::PeerReject, E::SasMismatch, E::ProofInvalid, E::ProtocolViolation] {
+            for e in [
+                E::LocalReject,
+                E::PeerReject,
+                E::SasMismatch,
+                E::ProofInvalid,
+                E::ProtocolViolation,
+            ] {
                 s.insert((st, e));
             }
         }
@@ -162,8 +173,20 @@ mod tests {
 
     #[test]
     fn cannot_skip_approval() {
-        assert!(PairingState::PairingPending.apply(PairingEvent::BothApproved).is_err());
-        assert!(PairingState::Discovered.apply(PairingEvent::BothApproved).is_err());
-        assert!(PairingState::Unpaired.apply(PairingEvent::AuthSucceeded).is_err());
+        assert!(
+            PairingState::PairingPending
+                .apply(PairingEvent::BothApproved)
+                .is_err()
+        );
+        assert!(
+            PairingState::Discovered
+                .apply(PairingEvent::BothApproved)
+                .is_err()
+        );
+        assert!(
+            PairingState::Unpaired
+                .apply(PairingEvent::AuthSucceeded)
+                .is_err()
+        );
     }
 }

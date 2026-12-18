@@ -21,7 +21,12 @@ pub struct KeyedLimiter<K: Eq + Hash + Clone> {
 
 impl<K: Eq + Hash + Clone> KeyedLimiter<K> {
     pub fn new(max_per_window: u32, window_secs: u64, max_keys: usize) -> Self {
-        Self { max_per_window, window_secs: window_secs.max(1), max_keys, map: HashMap::new() }
+        Self {
+            max_per_window,
+            window_secs: window_secs.max(1),
+            max_keys,
+            map: HashMap::new(),
+        }
     }
 
     pub fn allow(&mut self, key: &K, now: u64) -> bool {
@@ -61,7 +66,12 @@ pub struct Backoff<K: Eq + Hash + Clone> {
 
 impl<K: Eq + Hash + Clone> Backoff<K> {
     pub fn new(base_secs: u64, max_secs: u64, max_keys: usize) -> Self {
-        Self { base_secs, max_secs, max_keys, map: HashMap::new() }
+        Self {
+            base_secs,
+            max_secs,
+            max_keys,
+            map: HashMap::new(),
+        }
     }
     pub fn is_blocked(&self, key: &K, now: u64) -> bool {
         self.map.get(key).is_some_and(|(_, until)| now < *until)
@@ -75,7 +85,10 @@ impl<K: Eq + Hash + Clone> Backoff<K> {
         }
         let e = self.map.entry(key.clone()).or_insert((0, 0));
         e.0 = e.0.saturating_add(1);
-        let wait = self.base_secs.saturating_mul(1u64 << e.0.min(20).saturating_sub(1)).min(self.max_secs);
+        let wait = self
+            .base_secs
+            .saturating_mul(1u64 << e.0.min(20).saturating_sub(1))
+            .min(self.max_secs);
         e.1 = now + wait;
     }
     pub fn record_success(&mut self, key: &K) {
@@ -103,8 +116,14 @@ mod tests {
             l.allow(&i, 100);
         }
         assert!(l.tracked() <= 8);
-        assert!(!l.allow(&999, 100), "new keys are denied when the table is full");
-        assert!(l.allow(&999, 200), "after the window expires space is reclaimed");
+        assert!(
+            !l.allow(&999, 100),
+            "new keys are denied when the table is full"
+        );
+        assert!(
+            l.allow(&999, 200),
+            "after the window expires space is reclaimed"
+        );
     }
 
     #[test]

@@ -76,6 +76,7 @@ pub struct ReleaseManifest {
     pub format: u32,
     pub project: String,
     pub version: String,
+    pub platform: String,
     pub publisher_device_id: String,
     pub files: Vec<ReleaseFile>,
     pub signature: String,
@@ -86,6 +87,7 @@ struct ManifestSigningPayload<'a> {
     format: u32,
     project: &'a str,
     version: &'a str,
+    platform: &'a str,
     publisher_device_id: &'a str,
     files: &'a [ReleaseFile],
 }
@@ -101,6 +103,7 @@ impl ReleaseManifest {
             format: 1,
             project,
             version,
+            platform: current_platform(),
             publisher_device_id: identity.device_id_hex(),
             files,
             signature: String::new(),
@@ -115,6 +118,7 @@ impl ReleaseManifest {
             format: self.format,
             project: &self.project,
             version: &self.version,
+            platform: &self.platform,
             publisher_device_id: &self.publisher_device_id,
             files: &self.files,
         })?)
@@ -127,6 +131,13 @@ impl ReleaseManifest {
         validate_project_name(&self.project)?;
         if self.version.is_empty() || !self.version.bytes().all(|byte| byte.is_ascii_digit()) {
             bail!("invalid release version");
+        }
+        if self.platform.is_empty()
+            || !self.platform.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+            })
+        {
+            bail!("invalid release platform");
         }
         if self.files.is_empty() {
             bail!("release manifest contains no files");
@@ -158,6 +169,21 @@ impl ReleaseManifest {
         }
         Ok(())
     }
+
+    pub fn validate_platform(&self, platform: &str) -> Result<()> {
+        if self.platform != platform {
+            bail!(
+                "release targets {}, but this device requires {}",
+                self.platform,
+                platform
+            );
+        }
+        Ok(())
+    }
+}
+
+pub fn current_platform() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
 pub fn collect_release_files(root: &Path) -> Result<Vec<ReleaseFile>> {
@@ -356,5 +382,26 @@ mod tests {
         )
         .unwrap();
         assert!(duplicate.validate().is_err());
+    }
+
+    #[test]
+    fn signed_manifest_binds_platform_and_rejects_incompatible_targets() {
+        let identity = Identity::generate_default().unwrap();
+        let manifest = ReleaseManifest::sign(
+            &identity,
+            "grid".into(),
+            "1".into(),
+            vec![ReleaseFile {
+                path: "grid.exe".into(),
+                size: 1,
+                sha256: "a".repeat(64),
+            }],
+        )
+        .unwrap();
+        assert!(manifest.validate_platform(&current_platform()).is_ok());
+        assert!(manifest.validate_platform("unsupported-platform").is_err());
+        let mut changed = manifest;
+        changed.platform = "unsupported-platform".into();
+        assert!(verify_release_signature(&changed, &identity.verifying_key()).is_err());
     }
 }

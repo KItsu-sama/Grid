@@ -91,8 +91,11 @@ impl SigContext {
 /// Verify a domain-separated Ed25519 signature (strict: rejects malleable and
 /// small-order encodings).
 pub fn verify(public_key: &[u8; 32], ctx: SigContext, msg: &[u8], sig: &[u8; 64]) -> bool {
-    let Ok(vk) = VerifyingKey::from_bytes(public_key) else { return false };
-    vk.verify_strict(&ctx.signed_bytes(msg), &Signature::from_bytes(sig)).is_ok()
+    let Ok(vk) = VerifyingKey::from_bytes(public_key) else {
+        return false;
+    };
+    vk.verify_strict(&ctx.signed_bytes(msg), &Signature::from_bytes(sig))
+        .is_ok()
 }
 
 // ---------------------------------------------------------------- DeviceId
@@ -141,7 +144,9 @@ impl FromStr for DeviceId {
             return Err(IdentityError::DeviceIdMismatch);
         }
         let v = hex::decode(s).map_err(|_| IdentityError::DeviceIdMismatch)?;
-        Ok(Self(v.try_into().map_err(|_| IdentityError::DeviceIdMismatch)?))
+        Ok(Self(
+            v.try_into().map_err(|_| IdentityError::DeviceIdMismatch)?,
+        ))
     }
 }
 impl Serialize for DeviceId {
@@ -214,8 +219,17 @@ impl RotationStatement {
     /// nobody controls).
     pub fn verify(&self) -> bool {
         let m = self.message();
-        verify(&self.old_public_key, SigContext::KeyRotation, &m, &self.sig_old)
-            && verify(&self.new_public_key, SigContext::KeyRotation, &m, &self.sig_new)
+        verify(
+            &self.old_public_key,
+            SigContext::KeyRotation,
+            &m,
+            &self.sig_old,
+        ) && verify(
+            &self.new_public_key,
+            SigContext::KeyRotation,
+            &m,
+            &self.sig_new,
+        )
     }
 }
 
@@ -231,7 +245,10 @@ pub fn verify_chain(
         return Err(IdentityError::BadRotationChain);
     }
     VerifyingKey::from_bytes(current_pk).map_err(|_| IdentityError::InvalidKey)?;
-    let genesis = chain.first().map(|s| &s.old_public_key).unwrap_or(current_pk);
+    let genesis = chain
+        .first()
+        .map(|s| &s.old_public_key)
+        .unwrap_or(current_pk);
     if DeviceId::from_genesis_key(genesis) != *device_id {
         return Err(IdentityError::DeviceIdMismatch);
     }
@@ -281,7 +298,12 @@ impl PublicIdentity {
         if self.protocol_versions.is_empty() || self.protocol_versions.len() > 8 {
             return Err(IdentityError::OutOfBounds);
         }
-        verify_chain(&self.device_id, &self.public_key, self.key_version, &self.rotation_chain)
+        verify_chain(
+            &self.device_id,
+            &self.public_key,
+            self.key_version,
+            &self.rotation_chain,
+        )
     }
     pub fn supports(&self, v: u16) -> bool {
         self.protocol_versions.contains(&v)
@@ -378,7 +400,9 @@ impl Identity {
 
     /// PKCS#8 PEM of the secret. Only for the secret-file writer.
     pub(crate) fn to_pkcs8_pem(&self) -> Result<Zeroizing<String>, IdentityError> {
-        self.signing.to_pkcs8_pem(LineEnding::LF).map_err(|_| IdentityError::BadSecret)
+        self.signing
+            .to_pkcs8_pem(LineEnding::LF)
+            .map_err(|_| IdentityError::BadSecret)
     }
 
     pub fn public(&self) -> &PublicIdentity {
@@ -441,7 +465,9 @@ impl Identity {
         };
         let m = st.message();
         st.sig_old = self.sign(SigContext::KeyRotation, &m);
-        st.sig_new = new_signing.sign(&SigContext::KeyRotation.signed_bytes(&m)).to_bytes();
+        st.sig_new = new_signing
+            .sign(&SigContext::KeyRotation.signed_bytes(&m))
+            .to_bytes();
         self.signing = new_signing;
         self.public.public_key = st.new_public_key;
         self.public.key_version = st.new_key_version;
@@ -470,9 +496,24 @@ mod tests {
     fn signatures_are_domain_separated() {
         let a = id("a");
         let sig = a.sign(SigContext::PairingProof, b"msg");
-        assert!(verify(&a.public_key(), SigContext::PairingProof, b"msg", &sig));
-        assert!(!verify(&a.public_key(), SigContext::TlsBinding, b"msg", &sig));
-        assert!(!verify(&a.public_key(), SigContext::PairingProof, b"other", &sig));
+        assert!(verify(
+            &a.public_key(),
+            SigContext::PairingProof,
+            b"msg",
+            &sig
+        ));
+        assert!(!verify(
+            &a.public_key(),
+            SigContext::TlsBinding,
+            b"msg",
+            &sig
+        ));
+        assert!(!verify(
+            &a.public_key(),
+            SigContext::PairingProof,
+            b"other",
+            &sig
+        ));
     }
 
     #[test]
@@ -493,7 +534,12 @@ mod tests {
         let b = Identity::from_pkcs8_pem(&pem, a.public().clone()).unwrap();
         assert_eq!(a.device_id(), b.device_id());
         let sig = b.sign(SigContext::PairingProof, b"x");
-        assert!(verify(&a.public_key(), SigContext::PairingProof, b"x", &sig));
+        assert!(verify(
+            &a.public_key(),
+            SigContext::PairingProof,
+            b"x",
+            &sig
+        ));
     }
 
     #[test]

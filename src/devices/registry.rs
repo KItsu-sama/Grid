@@ -137,7 +137,12 @@ mod tests {
         // cannot jump straight to Paired
         assert!(rec.apply_pairing_event(PairingEvent::BothApproved).is_err());
         assert_eq!(rec.pairing(), PairingState::Unpaired);
-        for ev in [PairingEvent::Discover, PairingEvent::StartPairing, PairingEvent::ProofsVerified, PairingEvent::BothApproved] {
+        for ev in [
+            PairingEvent::Discover,
+            PairingEvent::StartPairing,
+            PairingEvent::ProofsVerified,
+            PairingEvent::BothApproved,
+        ] {
             rec.apply_pairing_event(ev).unwrap();
         }
         rec.connection = ConnectionState::Connected;

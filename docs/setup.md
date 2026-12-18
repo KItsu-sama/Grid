@@ -1,122 +1,105 @@
-# Grid Setup Guide (v0.0.2 spec)
+# Grid Setup Guide (v0.0.1 workflows)
 
-Grid is a Rust CLI library (`edition 2024`). There are no PowerShell scripts — setup is done by building the crate and running the `grid` binary.
+Grid is a Rust CLI application (`edition 2024`). Build and run it with Cargo or install the binary.
 
-## Prerequisites
+## Prerequisites and build
 
-- Rust toolchain (stable): `rustc --version`, `cargo --version`
-- Windows: `windows-sys` crate is used for file ACLs (`cfg(windows)`)
-
-## 1. Build
+- Rust stable toolchain: `rustc --version`, `cargo --version`
+- Windows: the crate uses `windows-sys` for restrictive state-file permissions
 
 ```powershell
 cargo build
-```
-
-Binary output: `target/debug/grid.exe`
-
-Run with `cargo run -- <command>` or install to PATH:
-
-```powershell
+cargo test
 cargo install --path .
 ```
 
-## 2. First-Time Installation (Seed Node)
+The binary is written to `target/debug/grid.exe` on Windows. Use `cargo run -- <command>` during development.
 
-### Initialize identity
+## Initialize the Root
 
 ```powershell
-# Creates .grid-node state dir and generates an Ed25519 identity key
 cargo run -- init
-```
-
-State directory defaults to `.grid-node` (current working dir). Override with `--state-dir <path>`.
-
-### Show your device identity (this is v0.0.2 so the security is not the best)
-
-```powershell
 cargo run -- identity
 ```
 
-Output:
-```
-Device ID: <hex>
-Public key: <hex>
-```
+Initialization creates a persistent Ed25519 identity, signed Root trust domain, audit log, and identity-bound TLS certificate. The default state directory is `.grid-node` in the current working directory. Override it with `--state-dir <path>`.
 
-Share your **Device ID** and **public key** with each peer you want to trust. Only trust keys obtained directly from the device owner.
+When initializing an existing state directory, Grid migrates a complete legacy CLI identity into the runtime layout without changing its device ID. Incomplete or conflicting identity files stop initialization rather than replacing an identity.
 
-### Trust a peer
+Share the Root's address and Device ID with the joining device through a trusted channel. Pairing authenticates the peer certificate to its Grid identity and requires both users to compare a short authentication string (SAS).
 
-```powershell
-cargo run -- trust <DEVICE_ID> <PUBLIC_KEY_HEX>
-```
+## Pair devices
 
-Run this on both sides (each device trusts the other) before pairing.
-
-### Start serving
+On the Root:
 
 ```powershell
-cargo run -- serve
+cargo run -- pair serve --bind 0.0.0.0 --port 47652 --window-secs 120
 ```
 
-Defaults: bind `0.0.0.0`, port from `protocol::DEFAULT_PORT`.
+This opens a bounded pairing window and runs the pairing TLS listener, authenticated update service (port `47651`), signed LAN discovery, heartbeat polling, and interactive approval console. The console commands are:
 
-Override:
+```text
+invite
+pending
+approve <session-id> [publisher] [reapprove]
+reject <session-id>
+mismatch <session-id>
+window <seconds>
+close
+exit
+```
+
+`invite` prints a single-use token with a limited lifetime. A join request may also use the explicit pairing window without a token. The console shows the request identity, fingerprint, and SAS before accepting a decision.
+
+On a joining device:
 
 ```powershell
-cargo run -- serve --bind 127.0.0.1 --port 41874
+cargo run -- pair join 192.168.1.10:47652 --token <ONE_TIME_TOKEN>
 ```
 
-## 3. Joining Device
+Omit `--token` only while the Root's pairing window is open. The joining CLI also displays the SAS and prompts for a decision. Enter `approve updates` only when authorizing the Root to publish Grid updates to this device; otherwise enter `approve`. Either side can reject or report an SAS mismatch. Trust is saved only after both users approve.
 
-Repeat steps 1–2 on the joining device. Then:
+The Root console's optional `publisher` flag authorizes the joining peer to publish updates to the Root. Update-publishing permission is separate from ordinary pairing trust and is not included in role templates.
 
-1. Exchange Device IDs and public keys (out of band, e.g. in person or over an existing secure channel).
-2. On each device: `cargo run -- trust <PEER_DEVICE_ID> <PEER_PUBLIC_KEY_HEX>`.
-3. Start serving: `cargo run -- serve`.
-
-## 4. Core Commands
+## Availability and update commands
 
 | Command | Purpose |
-|---------|---------|
-| `init` | Create state dir and generate Ed25519 identity |
-| `identity` | Show this device's Device ID and public key |
-| `trust <id> <pubkey>` | Add a trusted peer |
-| `serve [--bind] [--port]` | Start the protocol server |
-| `status <address> <device_id>` | Check a peer's status |
-| `push <address> <project_dir> [--name]` | Sign and push a release to a peer |
-| `updates` | List received updates |
-| `apply <project> <version> --to <path>` | Apply a received update (keeps previous version) |
+|---|---|
+| `serve [--bind] [--port]` | Start the authenticated update service, signed discovery, and heartbeat polling |
+| `status <address> <device_id>` | Check service availability over authenticated TLS |
+| `trust <id> <pubkey> [--publisher]` | Manually pin a peer; optionally authorize update publishing |
+| `push <address> <project_dir> [--name]` | Sign and transfer a platform-specific release |
+| `updates` | List received, staged releases |
+| `apply <project> <version> --to <path>` | Re-verify, confirm, and activate a release |
 
-### Example: push an update from seed to peer
+Example:
 
 ```powershell
-# On seed
-cargo run -- push <PEER_ADDRESS> ./my-project --name my-project
+# On an authorized publisher
+cargo run -- push <PEER_ADDRESS> .\my-project --name grid
 
-# On peer
+# On the receiver; installation prompts for confirmation by default
 cargo run -- updates
-cargo run -- apply my-project <VERSION> --to ./install
+cargo run -- apply grid <VERSION> --to .\install
 ```
 
-## 5. State Directory
+The `apply` command can use `--yes` for automation only when confirmation is handled by an explicit external workflow. Updates from a peer lacking `PublishUpdates` permission or targeting a different platform are rejected. The receiver verifies the signed manifest and file hashes before activation and retains the prior version for recovery.
 
-Default: `.grid-node` in the current working directory. Contains:
-- Identity (Ed25519 secret key, 0600, atomic write)
-- Trusted peers registry
+## State directory
 
-Override globally:
+Default: `.grid-node`. It contains:
+
+- `config/identity.key`, public identity, and TLS key/certificate
+- `data/trust.store` (signed trust records) and `data/audit.log`
+- received release files and installation version records
+- `identity.key` and `trusted.json` compatibility files for the manual trust workflow
+
+Override the state directory globally:
 
 ```powershell
 cargo run -- --state-dir C:\path\to\grid-state <command>
 ```
 
-## 6. Verify
+## Scope note
 
-```powershell
-cargo test        # 122 passed, 0 failed
-cargo build       # clean build
-```
-
-> **Honest status:** The CLI subcommands `grid device`, `grid peer`, and `grid sync` are declared in `src/cli/` but not yet wired into `main` (see `src/cli/mod.rs:12`). Only the `grid` binary commands in `src/cli/v001.rs` are implemented. Pairing, mDNS, discovery, and the authorization layer are specified in `docs/` but not yet wired into runtime.
+The v0.0.1 workflow covers pairing, device availability, and signed Grid application updates. It does not implement bidirectional source synchronization, distributed storage, remote execution, or the later Roots/Sub-Roots vision. Activation keeps a recoverable prior directory and does not overwrite the running executable in place; automatic restart and health-check supervision remain platform-specific.

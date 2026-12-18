@@ -16,14 +16,14 @@
 //     trust store (network::tls) and, for new devices, the pairing protocol.
 
 use crate::crypto::{Clock, Transcript};
+use crate::network::tls::PeerPolicy;
 use crate::pairing::identity::{self, DeviceId, Identity, SigContext};
 use crate::pairing::ratelimit::KeyedLimiter;
-use crate::network::tls::PeerPolicy;
 use crate::pairing::trust::PeerStanding;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
-use std::sync::Mutex;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -95,7 +95,12 @@ pub fn parse(buf: &[u8], now: u64) -> Result<Announcement, DropReason> {
     if service_port == 0 {
         return Err(DropReason::BadSignature);
     }
-    if !identity::verify(&identity_key, SigContext::Announcement, &signed_message(&device_id, &identity_key, service_port, timestamp, counter), &sig) {
+    if !identity::verify(
+        &identity_key,
+        SigContext::Announcement,
+        &signed_message(&device_id, &identity_key, service_port, timestamp, counter),
+        &sig,
+    ) {
         return Err(DropReason::BadSignature);
     }
     if now.abs_diff(timestamp) > MAX_AGE_SECS {
@@ -137,7 +142,12 @@ impl HintCache {
         policy: &dyn PeerPolicy,
     ) -> Result<(), DropReason> {
         self.map.retain(|_, h| now < h.last_seen + CACHE_TTL_SECS);
-        if !a.id_consistent && !matches!(policy.standing(&a.device_id, &a.identity_key), PeerStanding::Trusted { .. }) {
+        if !a.id_consistent
+            && !matches!(
+                policy.standing(&a.device_id, &a.identity_key),
+                PeerStanding::Trusted { .. }
+            )
+        {
             return Err(DropReason::Inconsistent);
         }
         if let Some(h) = self.map.get_mut(&a.device_id) {
@@ -168,7 +178,9 @@ impl HintCache {
         Ok(())
     }
     pub fn get(&self, id: &DeviceId, now: u64) -> Option<&Hint> {
-        self.map.get(id).filter(|h| now < h.last_seen + CACHE_TTL_SECS)
+        self.map
+            .get(id)
+            .filter(|h| now < h.last_seen + CACHE_TTL_SECS)
     }
     pub fn len(&self) -> usize {
         self.map.len()
@@ -189,7 +201,12 @@ pub struct LocalDiscovery {
 
 impl LocalDiscovery {
     /// `bind` should be a specific interface address where possible.
-    pub fn new(identity: Arc<Identity>, bind: SocketAddr, service_port: u16, clock: Arc<dyn Clock>) -> std::io::Result<Self> {
+    pub fn new(
+        identity: Arc<Identity>,
+        bind: SocketAddr,
+        service_port: u16,
+        clock: Arc<dyn Clock>,
+    ) -> std::io::Result<Self> {
         let socket = UdpSocket::bind(bind)?;
         socket.set_broadcast(true)?;
         let start = clock.now().saturating_mul(1000);
@@ -207,7 +224,10 @@ impl LocalDiscovery {
         let now = self.clock.now();
         let ctr = self.counter.fetch_add(1, Ordering::SeqCst);
         let (id, key) = (self.identity.device_id(), self.identity.public_key());
-        let sig = self.identity.sign(SigContext::Announcement, &signed_message(&id, &key, self.service_port, now, ctr));
+        let sig = self.identity.sign(
+            SigContext::Announcement,
+            &signed_message(&id, &key, self.service_port, now, ctr),
+        );
         let mut p = Vec::with_capacity(PACKET_LEN);
         p.extend_from_slice(&MAGIC.to_be_bytes());
         p.push(VERSION);
@@ -222,7 +242,10 @@ impl LocalDiscovery {
     }
 
     pub fn send_broadcast(&self, port: u16) -> std::io::Result<()> {
-        self.socket.send_to(&self.announcement_pkt(), SocketAddr::from(([255, 255, 255, 255], port)))?;
+        self.socket.send_to(
+            &self.announcement_pkt(),
+            SocketAddr::from(([255, 255, 255, 255], port)),
+        )?;
         Ok(())
     }
 
@@ -230,7 +253,11 @@ impl LocalDiscovery {
     pub fn accept(&self, datagram: &[u8], src: SocketAddr) -> Result<Announcement, DropReason> {
         let now = self.clock.now();
         // Rate-limit before doing any signature work (cheap DoS guard).
-        let allowed = self.limiter.lock().map(|mut l| l.allow(&src.ip(), now)).unwrap_or(false);
+        let allowed = self
+            .limiter
+            .lock()
+            .map(|mut l| l.allow(&src.ip(), now))
+            .unwrap_or(false);
         if !allowed {
             return Err(DropReason::RateLimited);
         }
@@ -269,7 +296,13 @@ mod tests {
     }
 
     fn ld(name: &str, clock: &ManualClock) -> LocalDiscovery {
-        LocalDiscovery::new(Arc::new(test_identity(name)), "127.0.0.1:0".parse().unwrap(), 4242, Arc::new(clock.clone())).unwrap()
+        LocalDiscovery::new(
+            Arc::new(test_identity(name)),
+            "127.0.0.1:0".parse().unwrap(),
+            4242,
+            Arc::new(clock.clone()),
+        )
+        .unwrap()
     }
     fn src(last: u8) -> SocketAddr {
         SocketAddr::from(([192, 168, 1, last], 5555))
@@ -316,7 +349,10 @@ mod tests {
         let evil = ld("evil", &c);
         let mut forged = evil.announcement_pkt();
         forged[5..37].copy_from_slice(a.identity.device_id().as_bytes());
-        assert_eq!(b.accept(&forged, src(6)).unwrap_err(), DropReason::BadSignature);
+        assert_eq!(
+            b.accept(&forged, src(6)).unwrap_err(),
+            DropReason::BadSignature
+        );
     }
 
     #[test]
@@ -324,7 +360,10 @@ mod tests {
         let c = ManualClock::new(T0);
         let a = ld("a", &c);
         let pkt = a.announcement_pkt();
-        assert_eq!(parse(&pkt[..PACKET_LEN - 1], T0).unwrap_err(), DropReason::BadLength);
+        assert_eq!(
+            parse(&pkt[..PACKET_LEN - 1], T0).unwrap_err(),
+            DropReason::BadLength
+        );
         let mut long = pkt.clone();
         long.push(0);
         assert_eq!(parse(&long, T0).unwrap_err(), DropReason::BadLength);
@@ -340,7 +379,9 @@ mod tests {
         assert_eq!(parse(&st, T0).unwrap_err(), DropReason::BadMagic);
         let mut s = 0x1234_5678_9abc_def1u64;
         for _ in 0..5000 {
-            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
             let len = (s % 300) as usize;
             let v: Vec<u8> = (0..len).map(|i| (s >> (i % 8)) as u8).collect();
             let _ = parse(&v, T0);
@@ -352,15 +393,24 @@ mod tests {
         let c = ManualClock::new(T0);
         let a = ld("a", &c);
         let pkt = a.announcement_pkt();
-        assert_eq!(parse(&pkt, T0 + MAX_AGE_SECS + 1).unwrap_err(), DropReason::Stale);
+        assert_eq!(
+            parse(&pkt, T0 + MAX_AGE_SECS + 1).unwrap_err(),
+            DropReason::Stale
+        );
         let mut cache = HintCache::default();
         let ann = parse(&pkt, T0).unwrap();
         cache.observe(&ann, src(5), T0, &NoTrust).unwrap();
-        assert_eq!(cache.observe(&ann, src(99), T0, &NoTrust).unwrap_err(), DropReason::Replay);
+        assert_eq!(
+            cache.observe(&ann, src(99), T0, &NoTrust).unwrap_err(),
+            DropReason::Replay
+        );
         // address only changes on a *newer* counter
         let ann2 = parse(&a.announcement_pkt(), T0).unwrap();
         cache.observe(&ann2, src(7), T0, &NoTrust).unwrap();
-        assert_eq!(cache.get(&ann.device_id, T0).unwrap().addr.ip().to_string(), "192.168.1.7");
+        assert_eq!(
+            cache.get(&ann.device_id, T0).unwrap().addr.ip().to_string(),
+            "192.168.1.7"
+        );
     }
 
     #[test]
@@ -370,7 +420,10 @@ mod tests {
         let ann = parse(&a.announcement_pkt(), T0).unwrap();
         let mut cache = HintCache::default();
         cache.observe(&ann, src(5), T0, &NoTrust).unwrap();
-        assert_eq!(cache.get(&ann.device_id, T0).unwrap().addr, "192.168.1.5:4242".parse().unwrap());
+        assert_eq!(
+            cache.get(&ann.device_id, T0).unwrap().addr,
+            "192.168.1.5:4242".parse().unwrap()
+        );
     }
 
     #[test]
@@ -408,6 +461,9 @@ mod tests {
     fn own_packets_ignored() {
         let c = ManualClock::new(T0);
         let a = ld("a", &c);
-        assert_eq!(a.accept(&a.announcement_pkt(), src(1)).unwrap_err(), DropReason::OwnPacket);
+        assert_eq!(
+            a.accept(&a.announcement_pkt(), src(1)).unwrap_err(),
+            DropReason::OwnPacket
+        );
     }
 }

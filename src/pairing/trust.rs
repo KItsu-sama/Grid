@@ -102,7 +102,10 @@ impl<'de> Deserialize<'de> for DomainId {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
         let v = hex::decode(&s).map_err(serde::de::Error::custom)?;
-        Ok(Self(v.try_into().map_err(|_| serde::de::Error::custom("bad domain id"))?))
+        Ok(Self(
+            v.try_into()
+                .map_err(|_| serde::de::Error::custom("bad domain id"))?,
+        ))
     }
 }
 
@@ -163,7 +166,11 @@ impl Delegation {
             .field(self.issuer.as_bytes())
             .field(self.subject.as_bytes())
             .field(&self.subject_key)
-            .field(serde_json::to_string(&self.allowed).unwrap_or_default().as_bytes())
+            .field(
+                serde_json::to_string(&self.allowed)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            )
             .field(&[self.can_approve as u8, self.can_revoke as u8])
             .u64(self.issued_at)
             .u64(self.not_after)
@@ -246,7 +253,10 @@ pub struct TrustRecord {
 
 impl TrustRecord {
     fn note(&mut self, ts: u64, note: &str) {
-        self.audit.push(AuditNote { ts, note: note.to_owned() });
+        self.audit.push(AuditNote {
+            ts,
+            note: note.to_owned(),
+        });
         if self.audit.len() > MAX_AUDIT_NOTES {
             self.audit.remove(0);
         }
@@ -259,7 +269,9 @@ impl TrustRecord {
 /// How the transport layer should treat a peer presenting `(id, key)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PeerStanding {
-    Trusted { domains: Vec<DomainId> },
+    Trusted {
+        domains: Vec<DomainId>,
+    },
     Revoked,
     /// A record exists for this DeviceId but with a different key: either an
     /// impostor or an un-applied rotation. Never accepted automatically.
@@ -300,7 +312,11 @@ impl RevocationNotice {
             .field(self.target.as_bytes())
             .field(&self.target_key)
             .u32(self.target_key_version)
-            .field(serde_json::to_string(&self.reason).unwrap_or_default().as_bytes())
+            .field(
+                serde_json::to_string(&self.reason)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            )
             .u64(self.issued_at)
             .into_bytes()
     }
@@ -342,7 +358,13 @@ pub struct TrustStore {
 
 impl TrustStore {
     pub fn new(local: DeviceId) -> Self {
-        Self { local, epoch: 0, domains: BTreeMap::new(), delegations: vec![], records: BTreeMap::new() }
+        Self {
+            local,
+            epoch: 0,
+            domains: BTreeMap::new(),
+            delegations: vec![],
+            records: BTreeMap::new(),
+        }
     }
     pub fn local_device(&self) -> DeviceId {
         self.local
@@ -369,7 +391,10 @@ impl TrustStore {
                 id,
                 name: name.to_owned(),
                 kind,
-                roots: vec![RootEntry { device_id: local.device_id, public_key: local.public_key }],
+                roots: vec![RootEntry {
+                    device_id: local.device_id,
+                    public_key: local.public_key,
+                }],
             },
         );
         self.bump();
@@ -400,7 +425,10 @@ impl TrustStore {
                     return Err(TrustError::DomainExists);
                 }
                 if !d.roots.iter().any(|r| r.device_id == root.device_id) {
-                    d.roots.push(RootEntry { device_id: root.device_id, public_key: root.public_key });
+                    d.roots.push(RootEntry {
+                        device_id: root.device_id,
+                        public_key: root.public_key,
+                    });
                 }
             }
             None => {
@@ -410,7 +438,10 @@ impl TrustStore {
                         id: domain,
                         name: name.to_owned(),
                         kind,
-                        roots: vec![RootEntry { device_id: root.device_id, public_key: root.public_key }],
+                        roots: vec![RootEntry {
+                            device_id: root.device_id,
+                            public_key: root.public_key,
+                        }],
                     },
                 );
             }
@@ -433,7 +464,10 @@ impl TrustStore {
             revoked_at: None,
             revoked_by: None,
             revoke_reason: None,
-            audit: vec![AuditNote { ts: now, note: "pinned as root".into() }],
+            audit: vec![AuditNote {
+                ts: now,
+                note: "pinned as root".into(),
+            }],
         };
         self.records.insert((domain, root.device_id), rec);
         Ok(())
@@ -449,17 +483,24 @@ impl TrustStore {
     // ---- authority -----------------------------------------------------
 
     fn authority(&self, domain: &DomainId, who: &DeviceId, now: u64) -> Authority<'_> {
-        let Some(d) = self.domains.get(domain) else { return Authority::None };
+        let Some(d) = self.domains.get(domain) else {
+            return Authority::None;
+        };
         if d.roots.iter().any(|r| r.device_id == *who) {
             return Authority::Root;
         }
-        let active = self.records.get(&(*domain, *who)).is_some_and(|r| r.is_active());
+        let active = self
+            .records
+            .get(&(*domain, *who))
+            .is_some_and(|r| r.is_active());
         if !active {
             return Authority::None;
         }
         self.delegations
             .iter()
-            .find(|x| x.domain == *domain && x.subject == *who && x.not_after > now && x.issued_at <= now)
+            .find(|x| {
+                x.domain == *domain && x.subject == *who && x.not_after > now && x.issued_at <= now
+            })
             .map(Authority::Delegate)
             .unwrap_or(Authority::None)
     }
@@ -467,21 +508,41 @@ impl TrustStore {
     /// Install a Root-signed delegation. The subject must already be an
     /// active approved device in the domain, and the key must match.
     pub fn add_delegation(&mut self, d: Delegation, now: u64) -> Result<(), TrustError> {
-        let dom = self.domains.get(&d.domain).ok_or(TrustError::UnknownDomain)?;
-        let root = dom.roots.iter().find(|r| r.device_id == d.issuer).ok_or(TrustError::InvalidDelegation)?;
-        if !identity::verify(&root.public_key, SigContext::Delegation, &d.message(), &d.sig)
-            || d.not_after <= now
+        let dom = self
+            .domains
+            .get(&d.domain)
+            .ok_or(TrustError::UnknownDomain)?;
+        let root = dom
+            .roots
+            .iter()
+            .find(|r| r.device_id == d.issuer)
+            .ok_or(TrustError::InvalidDelegation)?;
+        if !identity::verify(
+            &root.public_key,
+            SigContext::Delegation,
+            &d.message(),
+            &d.sig,
+        ) || d.not_after <= now
             || d.not_after.saturating_sub(d.issued_at) > MAX_DELEGATION_TTL
             || d.subject == d.issuer
         {
             return Err(TrustError::InvalidDelegation);
         }
-        let rec = self.records.get(&(d.domain, d.subject)).ok_or(TrustError::NoSuchRecord)?;
+        let rec = self
+            .records
+            .get(&(d.domain, d.subject))
+            .ok_or(TrustError::NoSuchRecord)?;
         if !rec.is_active() || rec.public_key != d.subject_key {
             return Err(TrustError::InvalidDelegation);
         }
-        match self.delegations.iter_mut().find(|x| x.domain == d.domain && x.subject == d.subject) {
-            Some(existing) if existing.issued_at >= d.issued_at => return Err(TrustError::InvalidDelegation),
+        match self
+            .delegations
+            .iter_mut()
+            .find(|x| x.domain == d.domain && x.subject == d.subject)
+        {
+            Some(existing) if existing.issued_at >= d.issued_at => {
+                return Err(TrustError::InvalidDelegation);
+            }
             Some(existing) => *existing = d,
             None => self.delegations.push(d),
         }
@@ -494,7 +555,11 @@ impl TrustStore {
     /// The local device admits a new member into `domain`. Requires the local
     /// device to be a Root of the domain, or a Sub-Root whose delegation
     /// permits approval *and* covers every requested permission.
-    pub fn approve(&mut self, req: ApprovalRequest<'_>, now: u64) -> Result<TrustRecord, TrustError> {
+    pub fn approve(
+        &mut self,
+        req: ApprovalRequest<'_>,
+        now: u64,
+    ) -> Result<TrustRecord, TrustError> {
         req.identity.validate()?;
         let me = self.local;
         if req.identity.device_id == me {
@@ -552,15 +617,30 @@ impl TrustStore {
             revoke_reason: None,
             audit: prior_audit,
         };
-        rec.note(now, if req.reapprove_revoked { "re-approved after revocation" } else { "approved" });
+        rec.note(
+            now,
+            if req.reapprove_revoked {
+                "re-approved after revocation"
+            } else {
+                "approved"
+            },
+        );
         self.records.insert(key, rec.clone());
         Ok(rec)
     }
 
     // ---- revoke --------------------------------------------------------
 
-    fn may_revoke(&self, domain: &DomainId, issuer: &DeviceId, target: &DeviceId, now: u64) -> bool {
-        let Some(d) = self.domains.get(domain) else { return false };
+    fn may_revoke(
+        &self,
+        domain: &DomainId,
+        issuer: &DeviceId,
+        target: &DeviceId,
+        now: u64,
+    ) -> bool {
+        let Some(d) = self.domains.get(domain) else {
+            return false;
+        };
         if issuer == target {
             return true; // a device may always revoke itself
         }
@@ -569,7 +649,10 @@ impl TrustStore {
             Authority::Delegate(del) => {
                 del.can_revoke
                     && !d.roots.iter().any(|r| r.device_id == *target)
-                    && !self.delegations.iter().any(|x| x.domain == *domain && x.subject == *target)
+                    && !self
+                        .delegations
+                        .iter()
+                        .any(|x| x.domain == *domain && x.subject == *target)
             }
             Authority::None => false,
         }
@@ -586,24 +669,27 @@ impl TrustStore {
         now: u64,
     ) {
         let g = self.bump();
-        let entry = self.records.entry((domain, target)).or_insert_with(|| TrustRecord {
-            domain,
-            device_id: target,
-            public_key: target_key,
-            key_version: target_version,
-            device_name: String::new(),
-            role: DomainRole::Device,
-            status: TrustStatus::Revoked,
-            permissions: PermissionSet::empty(),
-            file_scope: FileScope::default(),
-            approved_by: by,
-            approved_at: 0,
-            generation: g,
-            revoked_at: None,
-            revoked_by: None,
-            revoke_reason: None,
-            audit: vec![],
-        });
+        let entry = self
+            .records
+            .entry((domain, target))
+            .or_insert_with(|| TrustRecord {
+                domain,
+                device_id: target,
+                public_key: target_key,
+                key_version: target_version,
+                device_name: String::new(),
+                role: DomainRole::Device,
+                status: TrustStatus::Revoked,
+                permissions: PermissionSet::empty(),
+                file_scope: FileScope::default(),
+                approved_by: by,
+                approved_at: 0,
+                generation: g,
+                revoked_at: None,
+                revoked_by: None,
+                revoke_reason: None,
+                audit: vec![],
+            });
         entry.status = TrustStatus::Revoked;
         entry.permissions = PermissionSet::empty();
         entry.file_scope = FileScope::default();
@@ -613,7 +699,8 @@ impl TrustStore {
         entry.generation = g;
         entry.note(now, "revoked");
         // A revoked sub-root loses its delegation immediately.
-        self.delegations.retain(|x| !(x.domain == domain && x.subject == target));
+        self.delegations
+            .retain(|x| !(x.domain == domain && x.subject == target));
     }
 
     /// Revoke locally and return a signed notice to distribute to peers.
@@ -631,7 +718,10 @@ impl TrustStore {
         if !self.may_revoke(&domain, &self.local, &target, now) {
             return Err(TrustError::NotAuthorized);
         }
-        let rec = self.records.get(&(domain, target)).ok_or(TrustError::NoSuchRecord)?;
+        let rec = self
+            .records
+            .get(&(domain, target))
+            .ok_or(TrustError::NoSuchRecord)?;
         let (key, ver) = (rec.public_key, rec.key_version);
         self.do_revoke(domain, target, key, ver, self.local, reason, now);
         let mut n = RevocationNotice {
@@ -650,8 +740,15 @@ impl TrustStore {
 
     /// Apply a notice received from a peer after verifying who issued it and
     /// whether they had the authority to.
-    pub fn apply_notice(&mut self, n: &RevocationNotice, now: u64) -> Result<NoticeResult, TrustError> {
-        let dom = self.domains.get(&n.domain).ok_or(TrustError::UnknownDomain)?;
+    pub fn apply_notice(
+        &mut self,
+        n: &RevocationNotice,
+        now: u64,
+    ) -> Result<NoticeResult, TrustError> {
+        let dom = self
+            .domains
+            .get(&n.domain)
+            .ok_or(TrustError::UnknownDomain)?;
         // Which key is the issuer expected to sign with?
         let issuer_key = if let Some(r) = dom.roots.iter().find(|r| r.device_id == n.issuer) {
             Some(r.public_key)
@@ -680,13 +777,29 @@ impl TrustStore {
                 if r.public_key != n.target_key || n.issued_at < r.approved_at {
                     return Ok(NoticeResult::Ignored);
                 }
-                self.do_revoke(n.domain, n.target, n.target_key, n.target_key_version, n.issuer, n.reason, now);
+                self.do_revoke(
+                    n.domain,
+                    n.target,
+                    n.target_key,
+                    n.target_key_version,
+                    n.issuer,
+                    n.reason,
+                    now,
+                );
                 Ok(NoticeResult::Applied)
             }
             None => {
                 // Pre-emptive tombstone: blocks a later approval without an
                 // explicit Root re-approval.
-                self.do_revoke(n.domain, n.target, n.target_key, n.target_key_version, n.issuer, n.reason, now);
+                self.do_revoke(
+                    n.domain,
+                    n.target,
+                    n.target_key,
+                    n.target_key_version,
+                    n.issuer,
+                    n.reason,
+                    now,
+                );
                 Ok(NoticeResult::Applied)
             }
         }
@@ -714,7 +827,11 @@ impl TrustStore {
     /// Apply a dual-signed rotation statement for every record of that
     /// device. Without this call a new identity key is *never* accepted for
     /// an existing DeviceId.
-    pub fn apply_rotation(&mut self, st: &RotationStatement, now: u64) -> Result<usize, TrustError> {
+    pub fn apply_rotation(
+        &mut self,
+        st: &RotationStatement,
+        now: u64,
+    ) -> Result<usize, TrustError> {
         if !st.verify() {
             return Err(TrustError::Identity(IdentityError::BadRotationChain));
         }
@@ -739,11 +856,19 @@ impl TrustStore {
             return Err(TrustError::NoSuchRecord);
         }
         for d in self.domains.values_mut() {
-            for root in d.roots.iter_mut().filter(|x| x.device_id == st.device_id && x.public_key == st.old_public_key) {
+            for root in d
+                .roots
+                .iter_mut()
+                .filter(|x| x.device_id == st.device_id && x.public_key == st.old_public_key)
+            {
                 root.public_key = st.new_public_key;
             }
         }
-        for del in self.delegations.iter_mut().filter(|x| x.subject == st.device_id && x.subject_key == st.old_public_key) {
+        for del in self
+            .delegations
+            .iter_mut()
+            .filter(|x| x.subject == st.device_id && x.subject_key == st.old_public_key)
+        {
             del.subject_key = st.new_public_key; // Root should re-issue; authority kept meanwhile
         }
         Ok(changed)
@@ -824,12 +949,18 @@ impl TrustStore {
         if bytes.len() < 12 + 64 || bytes.len() > MAX_STORE_BYTES || &bytes[..8] != FILE_MAGIC {
             return Err(TrustError::BadStoreFile);
         }
-        let len = u32::from_be_bytes(bytes[8..12].try_into().map_err(|_| TrustError::BadStoreFile)?) as usize;
+        let len = u32::from_be_bytes(
+            bytes[8..12]
+                .try_into()
+                .map_err(|_| TrustError::BadStoreFile)?,
+        ) as usize;
         if bytes.len() != 12 + len + 64 {
             return Err(TrustError::BadStoreFile);
         }
         let payload = &bytes[12..12 + len];
-        let sig: [u8; 64] = bytes[12 + len..].try_into().map_err(|_| TrustError::BadStoreFile)?;
+        let sig: [u8; 64] = bytes[12 + len..]
+            .try_into()
+            .map_err(|_| TrustError::BadStoreFile)?;
         if !identity::verify(local_key, SigContext::TrustStoreFile, payload, &sig) {
             return Err(TrustError::BadStoreFile);
         }
@@ -842,7 +973,11 @@ impl TrustStore {
             epoch: f.epoch,
             domains: f.domains.into_iter().map(|d| (d.id, d)).collect(),
             delegations: f.delegations,
-            records: f.records.into_iter().map(|r| ((r.domain, r.device_id), r)).collect(),
+            records: f
+                .records
+                .into_iter()
+                .map(|r| ((r.domain, r.device_id), r))
+                .collect(),
         })
     }
 }
@@ -872,7 +1007,9 @@ mod tests {
     fn setup() -> (Identity, TrustStore, DomainId) {
         let root = ident("root");
         let mut ts = TrustStore::new(root.device_id());
-        let d = ts.found_domain("home", DomainKind::Personal, root.public()).unwrap();
+        let d = ts
+            .found_domain("home", DomainKind::Personal, root.public())
+            .unwrap();
         (root, ts, d)
     }
 
@@ -880,8 +1017,19 @@ mod tests {
     fn root_approves_and_standing_is_trusted() {
         let (_root, mut ts, d) = setup();
         let phone = ident("phone");
-        assert_eq!(ts.standing(&phone.device_id(), &phone.public_key()), PeerStanding::Unknown);
-        ts.approve(req(d, phone.public(), PermissionSet::of(&[Permission::SystemInfo])), T0).unwrap();
+        assert_eq!(
+            ts.standing(&phone.device_id(), &phone.public_key()),
+            PeerStanding::Unknown
+        );
+        ts.approve(
+            req(
+                d,
+                phone.public(),
+                PermissionSet::of(&[Permission::SystemInfo]),
+            ),
+            T0,
+        )
+        .unwrap();
         assert_eq!(
             ts.standing(&phone.device_id(), &phone.public_key()),
             PeerStanding::Trusted { domains: vec![d] }
@@ -894,10 +1042,20 @@ mod tests {
         let root = ident("root");
         let mut ts = TrustStore::new(member.device_id());
         let d = DomainId::generate();
-        ts.pin_root(d, "home", DomainKind::Personal, root.public(), PermissionSet::empty(), false, T0).unwrap();
+        ts.pin_root(
+            d,
+            "home",
+            DomainKind::Personal,
+            root.public(),
+            PermissionSet::empty(),
+            false,
+            T0,
+        )
+        .unwrap();
         let other = ident("other");
         assert_eq!(
-            ts.approve(req(d, other.public(), PermissionSet::empty()), T0).unwrap_err(),
+            ts.approve(req(d, other.public(), PermissionSet::empty()), T0)
+                .unwrap_err(),
             TrustError::NotAuthorized
         );
     }
@@ -906,48 +1064,79 @@ mod tests {
     fn no_self_approval_and_no_duplicate() {
         let (root, mut ts, d) = setup();
         assert_eq!(
-            ts.approve(req(d, root.public(), PermissionSet::empty()), T0).unwrap_err(),
+            ts.approve(req(d, root.public(), PermissionSet::empty()), T0)
+                .unwrap_err(),
             TrustError::SelfApproval
         );
         let a = ident("a");
-        ts.approve(req(d, a.public(), PermissionSet::empty()), T0).unwrap();
-        assert_eq!(ts.approve(req(d, a.public(), PermissionSet::empty()), T0).unwrap_err(), TrustError::AlreadyTrusted);
+        ts.approve(req(d, a.public(), PermissionSet::empty()), T0)
+            .unwrap();
+        assert_eq!(
+            ts.approve(req(d, a.public(), PermissionSet::empty()), T0)
+                .unwrap_err(),
+            TrustError::AlreadyTrusted
+        );
     }
 
     #[test]
     fn impostor_with_known_id_but_other_key_is_key_mismatch() {
         let (_r, mut ts, d) = setup();
         let a = ident("a");
-        ts.approve(req(d, a.public(), PermissionSet::empty()), T0).unwrap();
+        ts.approve(req(d, a.public(), PermissionSet::empty()), T0)
+            .unwrap();
         let evil = ident("evil");
-        assert_eq!(ts.standing(&a.device_id(), &evil.public_key()), PeerStanding::KeyMismatch);
+        assert_eq!(
+            ts.standing(&a.device_id(), &evil.public_key()),
+            PeerStanding::KeyMismatch
+        );
         let mut forged = evil.public().clone();
         forged.device_id = a.device_id();
-        assert!(ts.approve(req(d, &forged, PermissionSet::empty()), T0).is_err());
+        assert!(
+            ts.approve(req(d, &forged, PermissionSet::empty()), T0)
+                .is_err()
+        );
     }
 
     #[test]
     fn revocation_leaves_tombstone_and_blocks_reapproval() {
         let (root, mut ts, d) = setup();
         let a = ident("a");
-        ts.approve(req(d, a.public(), PermissionSet::of(&[Permission::SystemInfo])), T0).unwrap();
-        ts.revoke(&root, d, a.device_id(), RevokeReason::Lost, T0 + 5).unwrap();
-        assert_eq!(ts.standing(&a.device_id(), &a.public_key()), PeerStanding::Revoked);
+        ts.approve(
+            req(d, a.public(), PermissionSet::of(&[Permission::SystemInfo])),
+            T0,
+        )
+        .unwrap();
+        ts.revoke(&root, d, a.device_id(), RevokeReason::Lost, T0 + 5)
+            .unwrap();
+        assert_eq!(
+            ts.standing(&a.device_id(), &a.public_key()),
+            PeerStanding::Revoked
+        );
         let rec = ts.record(&d, &a.device_id()).unwrap();
         assert!(rec.permissions.is_empty());
-        assert_eq!(ts.approve(req(d, a.public(), PermissionSet::empty()), T0 + 10).unwrap_err(), TrustError::Revoked);
+        assert_eq!(
+            ts.approve(req(d, a.public(), PermissionSet::empty()), T0 + 10)
+                .unwrap_err(),
+            TrustError::Revoked
+        );
         let mut r = req(d, a.public(), PermissionSet::empty());
         r.reapprove_revoked = true;
         ts.approve(r, T0 + 20).unwrap();
-        assert!(matches!(ts.standing(&a.device_id(), &a.public_key()), PeerStanding::Trusted { .. }));
+        assert!(matches!(
+            ts.standing(&a.device_id(), &a.public_key()),
+            PeerStanding::Trusted { .. }
+        ));
     }
 
     #[test]
     fn domains_are_isolated() {
         let (root, mut ts, personal) = setup();
-        let company = ts.found_domain("acme", DomainKind::Company, root.public()).unwrap();
+        let company = ts
+            .found_domain("acme", DomainKind::Company, root.public())
+            .unwrap();
         let a = ident("a");
-        ts.approve(req(personal, a.public(), PermissionSet::empty()), T0).unwrap();
+        ts.approve(req(personal, a.public(), PermissionSet::empty()), T0)
+            .unwrap();
         match ts.standing(&a.device_id(), &a.public_key()) {
             PeerStanding::Trusted { domains } => {
                 assert!(domains.contains(&personal));
@@ -962,25 +1151,68 @@ mod tests {
     fn subroot_limited_to_delegated_permissions() {
         let (root, mut rts, d) = setup();
         let sub = ident("sub");
-        rts.approve(req(d, sub.public(), PermissionSet::empty()), T0).unwrap();
-        let del = Delegation::issue(&root, d, sub.public(), PermissionSet::of(&[Permission::SystemInfo]), true, false, T0, 3600);
+        rts.approve(req(d, sub.public(), PermissionSet::empty()), T0)
+            .unwrap();
+        let del = Delegation::issue(
+            &root,
+            d,
+            sub.public(),
+            PermissionSet::of(&[Permission::SystemInfo]),
+            true,
+            false,
+            T0,
+            3600,
+        );
         rts.add_delegation(del.clone(), T0).unwrap();
 
         // The sub-root's own store: it knows the root + holds the delegation.
         let mut sts = TrustStore::new(sub.device_id());
-        sts.pin_root(d, "home", DomainKind::Personal, root.public(), PermissionSet::empty(), false, T0).unwrap();
+        sts.pin_root(
+            d,
+            "home",
+            DomainKind::Personal,
+            root.public(),
+            PermissionSet::empty(),
+            false,
+            T0,
+        )
+        .unwrap();
         sts.approve_self_for_test(sub.public(), d, T0);
         sts.add_delegation(del, T0).unwrap();
 
         let dev = ident("dev");
-        assert!(sts.approve(req(d, dev.public(), PermissionSet::of(&[Permission::SystemInfo])), T0).is_ok());
+        assert!(
+            sts.approve(
+                req(
+                    d,
+                    dev.public(),
+                    PermissionSet::of(&[Permission::SystemInfo])
+                ),
+                T0
+            )
+            .is_ok()
+        );
         let dev2 = ident("dev2");
         assert_eq!(
-            sts.approve(req(d, dev2.public(), PermissionSet::of(&[Permission::FileList])), T0).unwrap_err(),
+            sts.approve(
+                req(d, dev2.public(), PermissionSet::of(&[Permission::FileList])),
+                T0
+            )
+            .unwrap_err(),
             TrustError::ExceedsDelegation
         );
         let dev3 = ident("dev3");
-        assert!(sts.approve(req(d, dev3.public(), PermissionSet::of(&[Permission::ApproveDevices])), T0).is_err());
+        assert!(
+            sts.approve(
+                req(
+                    d,
+                    dev3.public(),
+                    PermissionSet::of(&[Permission::ApproveDevices])
+                ),
+                T0
+            )
+            .is_err()
+        );
         // cannot mint another sub-root
         let dev4 = ident("dev4");
         let mut r = req(d, dev4.public(), PermissionSet::empty());
@@ -988,7 +1220,8 @@ mod tests {
         assert_eq!(sts.approve(r, T0).unwrap_err(), TrustError::NotAuthorized);
         // cannot revoke (can_revoke = false)
         assert_eq!(
-            sts.revoke(&sub, d, dev.device_id(), RevokeReason::Other, T0).unwrap_err(),
+            sts.revoke(&sub, d, dev.device_id(), RevokeReason::Other, T0)
+                .unwrap_err(),
             TrustError::NotAuthorized
         );
     }
@@ -997,19 +1230,47 @@ mod tests {
     fn delegation_expires_and_forgery_is_rejected() {
         let (root, mut ts, d) = setup();
         let sub = ident("sub");
-        ts.approve(req(d, sub.public(), PermissionSet::empty()), T0).unwrap();
-        let mut del = Delegation::issue(&root, d, sub.public(), PermissionSet::of(&[Permission::SystemInfo]), true, true, T0, 100);
+        ts.approve(req(d, sub.public(), PermissionSet::empty()), T0)
+            .unwrap();
+        let mut del = Delegation::issue(
+            &root,
+            d,
+            sub.public(),
+            PermissionSet::of(&[Permission::SystemInfo]),
+            true,
+            true,
+            T0,
+            100,
+        );
         // tampered: widen permissions
         let mut forged = del.clone();
         forged.allowed = PermissionSet::of(&[Permission::ApproveDevices]);
-        assert_eq!(ts.add_delegation(forged, T0).unwrap_err(), TrustError::InvalidDelegation);
+        assert_eq!(
+            ts.add_delegation(forged, T0).unwrap_err(),
+            TrustError::InvalidDelegation
+        );
         // signed by a non-root
         let evil = ident("evil");
-        let fake = Delegation::issue(&evil, d, sub.public(), PermissionSet::empty(), true, true, T0, 100);
-        assert_eq!(ts.add_delegation(fake, T0).unwrap_err(), TrustError::InvalidDelegation);
+        let fake = Delegation::issue(
+            &evil,
+            d,
+            sub.public(),
+            PermissionSet::empty(),
+            true,
+            true,
+            T0,
+            100,
+        );
+        assert_eq!(
+            ts.add_delegation(fake, T0).unwrap_err(),
+            TrustError::InvalidDelegation
+        );
         ts.add_delegation(del.clone(), T0).unwrap();
         del.not_after = T0; // expired by the time it's used
-        assert!(ts.authority(&d, &sub.device_id(), T0 + 101).is_none_for_test());
+        assert!(
+            ts.authority(&d, &sub.device_id(), T0 + 101)
+                .is_none_for_test()
+        );
     }
 
     #[test]
@@ -1017,16 +1278,43 @@ mod tests {
         let (root, mut rts, d) = setup();
         let member = ident("member");
         let victim = ident("victim");
-        rts.approve(req(d, victim.public(), PermissionSet::empty()), T0).unwrap();
-        let notice = rts.revoke(&root, d, victim.device_id(), RevokeReason::Compromised, T0 + 50).unwrap();
+        rts.approve(req(d, victim.public(), PermissionSet::empty()), T0)
+            .unwrap();
+        let notice = rts
+            .revoke(
+                &root,
+                d,
+                victim.device_id(),
+                RevokeReason::Compromised,
+                T0 + 50,
+            )
+            .unwrap();
 
         // Member store (offline until now): trusts root, has victim approved.
         let mut mts = TrustStore::new(member.device_id());
-        mts.pin_root(d, "home", DomainKind::Personal, root.public(), PermissionSet::empty(), false, T0).unwrap();
+        mts.pin_root(
+            d,
+            "home",
+            DomainKind::Personal,
+            root.public(),
+            PermissionSet::empty(),
+            false,
+            T0,
+        )
+        .unwrap();
         mts.set_active_for_test(d, victim.public(), T0);
-        assert_eq!(mts.apply_notice(&notice, T0 + 60).unwrap(), NoticeResult::Applied);
-        assert_eq!(mts.standing(&victim.device_id(), &victim.public_key()), PeerStanding::Revoked);
-        assert_eq!(mts.apply_notice(&notice, T0 + 61).unwrap(), NoticeResult::AlreadyRevoked);
+        assert_eq!(
+            mts.apply_notice(&notice, T0 + 60).unwrap(),
+            NoticeResult::Applied
+        );
+        assert_eq!(
+            mts.standing(&victim.device_id(), &victim.public_key()),
+            PeerStanding::Revoked
+        );
+        assert_eq!(
+            mts.apply_notice(&notice, T0 + 61).unwrap(),
+            NoticeResult::AlreadyRevoked
+        );
 
         // forged notice signed by a stranger
         let evil = ident("evil");
@@ -1045,13 +1333,32 @@ mod tests {
         let (root, mut ts, d) = setup();
         let a = ident("a");
         let mut other = TrustStore::new(ident("m").device_id());
-        other.pin_root(d, "home", DomainKind::Personal, root.public(), PermissionSet::empty(), false, T0).unwrap();
-        ts.approve(req(d, a.public(), PermissionSet::empty()), T0).unwrap();
-        let notice = ts.revoke(&root, d, a.device_id(), RevokeReason::Lost, T0 + 10).unwrap();
+        other
+            .pin_root(
+                d,
+                "home",
+                DomainKind::Personal,
+                root.public(),
+                PermissionSet::empty(),
+                false,
+                T0,
+            )
+            .unwrap();
+        ts.approve(req(d, a.public(), PermissionSet::empty()), T0)
+            .unwrap();
+        let notice = ts
+            .revoke(&root, d, a.device_id(), RevokeReason::Lost, T0 + 10)
+            .unwrap();
         // 'other' re-approved the device later (e.g. it was re-paired at T0+100)
         other.set_active_for_test(d, a.public(), T0 + 100);
-        assert_eq!(other.apply_notice(&notice, T0 + 200).unwrap(), NoticeResult::Ignored);
-        assert!(matches!(other.standing(&a.device_id(), &a.public_key()), PeerStanding::Trusted { .. }));
+        assert_eq!(
+            other.apply_notice(&notice, T0 + 200).unwrap(),
+            NoticeResult::Ignored
+        );
+        assert!(matches!(
+            other.standing(&a.device_id(), &a.public_key()),
+            PeerStanding::Trusted { .. }
+        ));
     }
 
     #[test]
@@ -1060,8 +1367,18 @@ mod tests {
         let s1 = ident("s1");
         let s2 = ident("s2");
         for s in [&s1, &s2] {
-            rts.approve(req(d, s.public(), PermissionSet::empty()), T0).unwrap();
-            let del = Delegation::issue(&root, d, s.public(), PermissionSet::empty(), true, true, T0, 3600);
+            rts.approve(req(d, s.public(), PermissionSet::empty()), T0)
+                .unwrap();
+            let del = Delegation::issue(
+                &root,
+                d,
+                s.public(),
+                PermissionSet::empty(),
+                true,
+                true,
+                T0,
+                3600,
+            );
             rts.add_delegation(del, T0).unwrap();
         }
         assert!(rts.may_revoke(&d, &s1.device_id(), &s2.device_id(), T0) == false);
@@ -1073,11 +1390,15 @@ mod tests {
     fn rotation_updates_key_only_with_valid_statement() {
         let (_r, mut ts, d) = setup();
         let mut a = ident("a");
-        ts.approve(req(d, a.public(), PermissionSet::empty()), T0).unwrap();
+        ts.approve(req(d, a.public(), PermissionSet::empty()), T0)
+            .unwrap();
         let old_pk = a.public_key();
         let st = a.rotate(T0 + 10).unwrap();
         // before the statement is applied the new key is NOT trusted
-        assert_eq!(ts.standing(&a.device_id(), &a.public_key()), PeerStanding::KeyMismatch);
+        assert_eq!(
+            ts.standing(&a.device_id(), &a.public_key()),
+            PeerStanding::KeyMismatch
+        );
         // forged statement from an impostor is refused
         let mut evil = ident("evil");
         let est = evil.rotate(T0).unwrap();
@@ -1085,8 +1406,14 @@ mod tests {
         bad.device_id = a.device_id();
         assert!(ts.apply_rotation(&bad, T0).is_err());
         assert_eq!(ts.apply_rotation(&st, T0 + 11).unwrap(), 1);
-        assert!(matches!(ts.standing(&a.device_id(), &a.public_key()), PeerStanding::Trusted { .. }));
-        assert_eq!(ts.standing(&a.device_id(), &old_pk), PeerStanding::KeyMismatch);
+        assert!(matches!(
+            ts.standing(&a.device_id(), &a.public_key()),
+            PeerStanding::Trusted { .. }
+        ));
+        assert_eq!(
+            ts.standing(&a.device_id(), &old_pk),
+            PeerStanding::KeyMismatch
+        );
         assert!(ts.apply_rotation(&st, T0 + 12).is_err()); // replay
     }
 
@@ -1094,10 +1421,17 @@ mod tests {
     fn persistence_roundtrip_and_tamper_detection() {
         let (root, mut ts, d) = setup();
         let a = ident("a");
-        ts.approve(req(d, a.public(), PermissionSet::of(&[Permission::SyncStatus])), T0).unwrap();
+        ts.approve(
+            req(d, a.public(), PermissionSet::of(&[Permission::SyncStatus])),
+            T0,
+        )
+        .unwrap();
         let bytes = ts.to_signed_bytes(&root).unwrap();
         let back = TrustStore::from_signed_bytes(&bytes, &root.public_key()).unwrap();
-        assert!(matches!(back.standing(&a.device_id(), &a.public_key()), PeerStanding::Trusted { .. }));
+        assert!(matches!(
+            back.standing(&a.device_id(), &a.public_key()),
+            PeerStanding::Trusted { .. }
+        ));
         // flip a byte in the payload (e.g. try to grant more permissions)
         let mut t = bytes.clone();
         let i = t.windows(10).position(|w| w == b"sync_statu").unwrap();
@@ -1105,7 +1439,9 @@ mod tests {
         assert!(TrustStore::from_signed_bytes(&t, &root.public_key()).is_err());
         // wrong key / truncated / garbage
         assert!(TrustStore::from_signed_bytes(&bytes, &ident("x").public_key()).is_err());
-        assert!(TrustStore::from_signed_bytes(&bytes[..bytes.len() - 1], &root.public_key()).is_err());
+        assert!(
+            TrustStore::from_signed_bytes(&bytes[..bytes.len() - 1], &root.public_key()).is_err()
+        );
         assert!(TrustStore::from_signed_bytes(b"GRIDTS01garbage", &root.public_key()).is_err());
     }
 

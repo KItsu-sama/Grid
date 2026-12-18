@@ -83,10 +83,7 @@ mod tests {
         let ident = test_identity("p");
         let id = ident.device_id();
         let ap = AuthenticatedPeer::for_tests(id, ident.public_key(), vec![]);
-        let mut hb = HeartbeatTracker::new(
-            Duration::from_secs(5),
-            Duration::from_millis(10),
-        );
+        let mut hb = HeartbeatTracker::new(Duration::from_secs(5), Duration::from_millis(10));
         assert!(hb.is_offline(&id));
 
         hb.record(&ap);

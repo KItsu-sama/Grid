@@ -1,12 +1,11 @@
 // Apply: stage + apply update safely, verify new version starts,
 //   roll back if activation fails.
 //
-// TODO: Implement safe apply:
-//   1. Stage: move verified files from temp to staging dir
-//   2. Check platform compatibility (manifest.targets_platform)
-//   3. Apply: swap staging -> live (atomic rename where possible)
-//   4. Restart: verify new version starts
-//   5. Rollback: restore previous version if activation fails
+// Safe apply stages and verifies every file before activation, checks target
+// compatibility and publisher authorization, then preserves the prior version
+// as a recovery copy. The CLI asks for explicit confirmation before this API.
+// Health-check/restart supervision remains platform-specific and is not
+// attempted by replacing the currently running executable in place.
 //
 // Safe process (temp.rb:232-240):
 //   1. Download to temp (transfer.rs)
@@ -87,12 +86,17 @@ pub fn apply_release(
         .into_iter()
         .find(|peer| peer.device_id == manifest.publisher_device_id)
         .context("release publisher is no longer trusted")?;
+    if !trusted.can_publish_updates {
+        bail!("release publisher is no longer authorized to publish updates");
+    }
+    manifest.validate_platform(&crate::sync::manifest::current_platform())?;
     let publisher_key = peer_key(&trusted)?;
     verify_release(&manifest, &publisher_key, &source)?;
     enforce_no_release_downgrade(state_dir, project, version)?;
 
     fs::create_dir_all(destination.parent().unwrap_or_else(|| Path::new(".")))?;
     ensure_outside_state(state_dir, destination)?;
+    ensure_not_running_executable(destination)?;
     if destination.exists() {
         let metadata = fs::symlink_metadata(destination)?;
         if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
@@ -136,14 +140,15 @@ pub fn apply_release(
     }
     if let Err(error) = record_installed_release(state_dir, project, version) {
         if had_previous {
-            let _ = fs::remove_dir_all(destination);
+            fs::remove_dir_all(destination)
+                .context("could not remove the failed installation before recovery")?;
             if let Err(restore_error) = fs::rename(&backup, destination) {
                 bail!(
                     "installed release but could not record anti-rollback state ({error}); restoring previous project also failed ({restore_error})"
                 );
             }
         } else {
-            let _ = fs::remove_dir_all(destination);
+            fs::remove_dir_all(destination).context("could not remove the failed installation")?;
         }
         return Err(error).context("could not record installed release");
     }
@@ -154,10 +159,16 @@ pub fn apply_release(
     })
 }
 
-fn peer_key(peer: &TrustedPeer) -> Result<VerifyingKey> {
+pub(crate) fn peer_key(peer: &TrustedPeer) -> Result<VerifyingKey> {
     let identity = PublicIdentity {
-        device_id: peer.device_id.parse().map_err(|_| anyhow::anyhow!("invalid device ID"))?,
-        public_key: hex::decode(&peer.public_key_hex).map_err(|_| anyhow::anyhow!("invalid public key hex"))?.try_into().map_err(|_| anyhow::anyhow!("public key must be 32 bytes"))?,
+        device_id: peer
+            .device_id
+            .parse()
+            .map_err(|_| anyhow::anyhow!("invalid device ID"))?,
+        public_key: hex::decode(&peer.public_key_hex)
+            .map_err(|_| anyhow::anyhow!("invalid public key hex"))?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("public key must be 32 bytes"))?,
         identity_version: 1,
         key_version: 1,
         device_name: String::new(),
@@ -224,6 +235,29 @@ fn ensure_outside_state(state_dir: &Path, destination: &Path) -> Result<()> {
     );
     if destination_abs.starts_with(&state_root) || state_root.starts_with(&destination_abs) {
         bail!("update destination must not overlap Grid's state directory");
+    }
+    Ok(())
+}
+
+fn ensure_not_running_executable(destination: &Path) -> Result<()> {
+    let running = std::env::current_exe()
+        .context("could not determine the running Grid executable")?
+        .canonicalize()
+        .context("could not resolve the running Grid executable")?;
+    let parent = destination
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()
+        .context("could not resolve update destination parent")?;
+    let destination = parent.join(
+        destination
+            .file_name()
+            .context("update destination must have a final path component")?,
+    );
+    if running.starts_with(&destination) {
+        bail!(
+            "cannot activate over the running Grid executable; use a platform-specific external updater"
+        );
     }
     Ok(())
 }

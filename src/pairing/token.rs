@@ -45,16 +45,22 @@ impl std::fmt::Debug for PairingToken {
 
 impl PairingToken {
     pub fn generate_qr() -> Self {
-        Self { bytes: Zeroizing::new(random_array::<QR_TOKEN_LEN>().to_vec()) }
+        Self {
+            bytes: Zeroizing::new(random_array::<QR_TOKEN_LEN>().to_vec()),
+        }
     }
     pub fn generate_code() -> Self {
-        Self { bytes: Zeroizing::new(random_array::<CODE_TOKEN_LEN>().to_vec()) }
+        Self {
+            bytes: Zeroizing::new(random_array::<CODE_TOKEN_LEN>().to_vec()),
+        }
     }
     pub fn from_bytes(b: &[u8]) -> Result<Self, TokenError> {
         if b.len() != QR_TOKEN_LEN && b.len() != CODE_TOKEN_LEN {
             return Err(TokenError::Malformed);
         }
-        Ok(Self { bytes: Zeroizing::new(b.to_vec()) })
+        Ok(Self {
+            bytes: Zeroizing::new(b.to_vec()),
+        })
     }
     /// Non-secret lookup handle: first 8 bytes of SHA-256(token).
     pub fn id(&self) -> [u8; 8] {
@@ -67,8 +73,14 @@ impl PairingToken {
     /// HMAC-SHA256 over a transcript hash; `role` prevents reflecting a
     /// peer's MAC back at it.
     pub fn mac(&self, role: u8, transcript_hash: &[u8; 32]) -> [u8; 32] {
-        let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&self.bytes).expect("hmac accepts any key length");
-        m.update(&Transcript::new("grid/v1/token-proof").field(&[role]).field(transcript_hash).into_bytes());
+        let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&self.bytes)
+            .expect("hmac accepts any key length");
+        m.update(
+            &Transcript::new("grid/v1/token-proof")
+                .field(&[role])
+                .field(transcript_hash)
+                .into_bytes(),
+        );
         m.finalize().into_bytes().into()
     }
     pub fn verify_mac(&self, role: u8, transcript_hash: &[u8; 32], mac: &[u8; 32]) -> bool {
@@ -84,7 +96,11 @@ impl PairingToken {
     /// `ABCD-EFGH` for the 40-bit manual code.
     pub fn display_code(&self) -> Zeroizing<String> {
         let e = self.encode();
-        Zeroizing::new(if self.is_short() { format!("{}-{}", &e[..4], &e[4..]) } else { e.to_string() })
+        Zeroizing::new(if self.is_short() {
+            format!("{}-{}", &e[..4], &e[4..])
+        } else {
+            e.to_string()
+        })
     }
     /// Safe to log.
     pub fn fingerprint(&self) -> String {
@@ -119,7 +135,10 @@ fn b32_decode(s: &str) -> Result<Vec<u8>, TokenError> {
             'I' | 'L' => '1',
             c => c,
         };
-        let v = ALPHABET.iter().position(|a| *a as char == c).ok_or(TokenError::Malformed)? as u32;
+        let v = ALPHABET
+            .iter()
+            .position(|a| *a as char == c)
+            .ok_or(TokenError::Malformed)? as u32;
         acc = (acc << 5) | v;
         bits += 5;
         if bits >= 8 {
@@ -146,8 +165,20 @@ pub struct QrPayload {
 }
 
 impl QrPayload {
-    pub fn new(device_id: DeviceId, identity_key: [u8; 32], addr: SocketAddr, token: PairingToken, expires: u64) -> Self {
-        Self { device_id, identity_key, addr, token, expires }
+    pub fn new(
+        device_id: DeviceId,
+        identity_key: [u8; 32],
+        addr: SocketAddr,
+        token: PairingToken,
+        expires: u64,
+    ) -> Self {
+        Self {
+            device_id,
+            identity_key,
+            addr,
+            token,
+            expires,
+        }
     }
 
     pub fn to_uri(&self) -> Zeroizing<String> {
@@ -207,7 +238,13 @@ impl QrPayload {
         if expires > now + MAX_TOKEN_TTL {
             return Err(M);
         }
-        Ok(Self { device_id, identity_key, addr, token, expires })
+        Ok(Self {
+            device_id,
+            identity_key,
+            addr,
+            token,
+            expires,
+        })
     }
 }
 
@@ -221,7 +258,10 @@ mod tests {
         for n in [5usize, 16] {
             let t = PairingToken::from_bytes(&random_array::<16>()[..n]).unwrap();
             assert_eq!(PairingToken::decode(&t.encode()).unwrap().bytes, t.bytes);
-            assert_eq!(PairingToken::decode(&t.display_code()).unwrap().bytes, t.bytes);
+            assert_eq!(
+                PairingToken::decode(&t.display_code()).unwrap().bytes,
+                t.bytes
+            );
         }
         let t = PairingToken::from_bytes(&[0, 0, 0, 0, 0]).unwrap();
         assert_eq!(PairingToken::decode("0000-0000").unwrap().bytes, t.bytes);
@@ -251,7 +291,13 @@ mod tests {
 
     fn payload(now: u64) -> (QrPayload, String) {
         let id = test_identity("a");
-        let p = QrPayload::new(id.device_id(), id.public_key(), "192.168.1.5:4000".parse().unwrap(), PairingToken::generate_qr(), now + 300);
+        let p = QrPayload::new(
+            id.device_id(),
+            id.public_key(),
+            "192.168.1.5:4000".parse().unwrap(),
+            PairingToken::generate_qr(),
+            now + 300,
+        );
         let uri = p.to_uri().to_string();
         (p, uri)
     }
@@ -264,7 +310,10 @@ mod tests {
         assert_eq!(back.token.id(), p.token.id());
         assert!(!uri.contains("PRIVATE"));
         // expiry, ttl cap, unknown/duplicate keys, truncation, wrong scheme
-        assert_eq!(QrPayload::parse(&uri, 1300).err(), Some(TokenError::Expired));
+        assert_eq!(
+            QrPayload::parse(&uri, 1300).err(),
+            Some(TokenError::Expired)
+        );
         assert!(QrPayload::parse(&uri, 100).is_err()); // expires too far in the future
         assert!(QrPayload::parse(&format!("{uri}&evil=1"), 1000).is_err());
         assert!(QrPayload::parse(&format!("{uri}&v=1"), 1000).is_err());
@@ -277,14 +326,24 @@ mod tests {
     fn qr_with_mismatched_device_id_rejected() {
         let (_, uri) = payload(1000);
         let other = test_identity("other");
-        let bad = uri.replacen(&uri[uri.find("d=").unwrap() + 2..uri.find("&k=").unwrap()], &other.device_id().to_string(), 1);
+        let bad = uri.replacen(
+            &uri[uri.find("d=").unwrap() + 2..uri.find("&k=").unwrap()],
+            &other.device_id().to_string(),
+            1,
+        );
         assert!(QrPayload::parse(&bad, 1000).is_err());
     }
 
     #[test]
     fn short_codes_are_not_accepted_in_qr() {
         let id = test_identity("a");
-        let p = QrPayload::new(id.device_id(), id.public_key(), "10.0.0.1:1".parse().unwrap(), PairingToken::generate_code(), 1300);
+        let p = QrPayload::new(
+            id.device_id(),
+            id.public_key(),
+            "10.0.0.1:1".parse().unwrap(),
+            PairingToken::generate_code(),
+            1300,
+        );
         assert!(QrPayload::parse(&p.to_uri(), 1000).is_err());
     }
 }

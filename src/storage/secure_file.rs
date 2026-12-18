@@ -71,18 +71,26 @@ mod plat {
         Ok(())
     }
     pub fn mkdir_private(p: &Path) -> Result<(), StorageError> {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(p)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(p)?;
         let m = fs::symlink_metadata(p)?;
         if m.file_type().is_symlink() || !m.is_dir() {
             return Err(StorageError::NotRegular);
         }
         if m.permissions().mode() & 0o077 != 0 {
-            return Err(StorageError::Insecure("directory is accessible by group/others"));
+            return Err(StorageError::Insecure(
+                "directory is accessible by group/others",
+            ));
         }
         Ok(())
     }
     pub fn open_read(p: &Path) -> io::Result<File> {
-        OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(p)
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(p)
     }
 }
 
@@ -105,8 +113,8 @@ mod plat {
         let result = (|| {
             let domain = std::env::var("USERDOMAIN")
                 .map_err(|_| StorageError::Insecure("USERDOMAIN unset"))?;
-            let user = std::env::var("USERNAME")
-                .map_err(|_| StorageError::Insecure("USERNAME unset"))?;
+            let user =
+                std::env::var("USERNAME").map_err(|_| StorageError::Insecure("USERNAME unset"))?;
             let output = std::process::Command::new("icacls")
                 .arg(p)
                 .args(["/inheritance:r", "/grant:r"])
@@ -149,9 +157,15 @@ pub fn ensure_private_dir(path: &Path) -> Result<(), StorageError> {
 /// Write a brand-new private file. Fails if the path already exists.
 pub fn write_new_private(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
     reject_symlink(path)?;
-    let mut f = plat::private_opts(true, false, 0o600).open(path).map_err(|e| {
-        if e.kind() == io::ErrorKind::AlreadyExists { StorageError::AlreadyExists } else { e.into() }
-    })?;
+    let mut f = plat::private_opts(true, false, 0o600)
+        .open(path)
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                StorageError::AlreadyExists
+            } else {
+                e.into()
+            }
+        })?;
     plat::after_create(path)?;
     f.write_all(bytes)?;
     f.sync_all()?;
@@ -175,9 +189,17 @@ pub fn read_private(path: &Path) -> Result<Zeroizing<Vec<u8>>, StorageError> {
 /// `private` selects 0600 vs 0644.
 pub fn atomic_write(path: &Path, bytes: &[u8], private: bool) -> Result<(), StorageError> {
     reject_symlink(path)?;
-    let dir = path.parent().ok_or(StorageError::Insecure("no parent directory"))?;
-    let name = path.file_name().ok_or(StorageError::Insecure("no file name"))?.to_string_lossy();
-    let tmp = dir.join(format!(".{name}.{}.tmp", hex::encode(crate::crypto::random_array::<6>())));
+    let dir = path
+        .parent()
+        .ok_or(StorageError::Insecure("no parent directory"))?;
+    let name = path
+        .file_name()
+        .ok_or(StorageError::Insecure("no file name"))?
+        .to_string_lossy();
+    let tmp = dir.join(format!(
+        ".{name}.{}.tmp",
+        hex::encode(crate::crypto::random_array::<6>())
+    ));
     let mode = if private { 0o600 } else { 0o644 };
     let res = (|| -> Result<(), StorageError> {
         let mut f = plat::private_opts(true, false, mode).open(&tmp)?;
@@ -216,8 +238,14 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("k");
         write_new_private(&p, b"secret").unwrap();
-        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(matches!(write_new_private(&p, b"other"), Err(StorageError::AlreadyExists)));
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(matches!(
+            write_new_private(&p, b"other"),
+            Err(StorageError::AlreadyExists)
+        ));
         assert_eq!(&**read_private(&p).unwrap(), b"secret");
     }
 
@@ -252,7 +280,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("grid");
         ensure_private_dir(&p).unwrap();
-        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(ensure_private_dir(&p).is_err());
     }

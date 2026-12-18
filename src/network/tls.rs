@@ -26,18 +26,22 @@
 
 use crate::audit::{AuditEvent, AuditSink, Outcome};
 use crate::crypto::{Clock, Transcript, random_array};
-use crate::pairing::identity::{self, DeviceId, Identity, IdentityError, RotationStatement, SigContext};
+use crate::pairing::identity::{
+    self, DeviceId, Identity, IdentityError, RotationStatement, SigContext,
+};
 use crate::pairing::trust::{DomainId, PeerStanding, TrustStore};
 use rcgen::{
-    Certificate, CertificateParams, CustomExtension, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    KeyPair, KeyUsagePurpose, PKCS_ED25519, SerialNumber,
+    Certificate, CertificateParams, CustomExtension, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, PKCS_ED25519, SerialNumber,
 };
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::{CertificateError, DigitallySignedStruct, DistinguishedName as TlsDn, SignatureScheme};
+use rustls::{
+    CertificateError, DigitallySignedStruct, DistinguishedName as TlsDn, SignatureScheme,
+};
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
@@ -195,7 +199,16 @@ impl Binding {
         if !r.0.is_empty() {
             return Err(PkiError::BadBinding);
         }
-        Ok(Binding { device_id, identity_key, key_version, tls_key, not_before, not_after, chain, sig })
+        Ok(Binding {
+            device_id,
+            identity_key,
+            key_version,
+            tls_key,
+            not_before,
+            not_after,
+            chain,
+            sig,
+        })
     }
 }
 
@@ -261,10 +274,17 @@ fn gen_err(e: impl fmt::Display) -> PkiError {
 /// Create a fresh transport key and an X.509 certificate carrying the
 /// identity binding. Calling this again is the renewal path: new transport
 /// key, same device identity, nothing to re-approve.
-pub fn generate_certificate(identity: &Identity, now: u64, validity_secs: u64) -> Result<GeneratedCert, PkiError> {
+pub fn generate_certificate(
+    identity: &Identity,
+    now: u64,
+    validity_secs: u64,
+) -> Result<GeneratedCert, PkiError> {
     let validity = validity_secs.clamp(3600, MAX_VALIDITY_SECS);
     let kp = KeyPair::generate(&PKCS_ED25519).map_err(gen_err)?;
-    let tls_key: [u8; 32] = kp.public_key_raw().try_into().map_err(|_| gen_err("unexpected key length"))?;
+    let tls_key: [u8; 32] = kp
+        .public_key_raw()
+        .try_into()
+        .map_err(|_| gen_err("unexpected key length"))?;
     let (nb, na) = (now.saturating_sub(CLOCK_SKEW), now + validity);
     let binding = Binding::sign(identity, tls_key, nb, na);
     build_cert(kp, nb, na, &identity.device_id(), Some(&binding))
@@ -285,14 +305,22 @@ fn build_cert(
     params.distinguished_name = dn;
     params.is_ca = IsCa::ExplicitNoCa;
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth, ExtendedKeyUsagePurpose::ClientAuth];
+    params.extended_key_usages = vec![
+        ExtendedKeyUsagePurpose::ServerAuth,
+        ExtendedKeyUsagePurpose::ClientAuth,
+    ];
     params.not_before = ::time::OffsetDateTime::from_unix_timestamp(nb as i64).map_err(gen_err)?;
     params.not_after = ::time::OffsetDateTime::from_unix_timestamp(na as i64).map_err(gen_err)?;
     let mut serial = random_array::<16>();
     serial[0] &= 0x7f; // keep positive
     params.serial_number = Some(SerialNumber::from_slice(&serial));
     if let Some(b) = binding {
-        params.custom_extensions.push(CustomExtension::from_oid_content(BINDING_OID, der_octet_string(&b.encode())));
+        params
+            .custom_extensions
+            .push(CustomExtension::from_oid_content(
+                BINDING_OID,
+                der_octet_string(&b.encode()),
+            ));
     }
     let cert = Certificate::from_params(params).map_err(gen_err)?;
     Ok(GeneratedCert {
@@ -362,15 +390,24 @@ pub fn extract_claim(cert_der: &[u8], now: u64) -> Result<PeerClaim, PkiError> {
     if spki.algorithm.algorithm.to_id_string() != ED25519_OID {
         return Err(M("public key is not Ed25519"));
     }
-    let tls_key: [u8; 32] = spki.subject_public_key.data.as_ref().try_into().map_err(|_| M("bad key length"))?;
-    cert.verify_signature(None).map_err(|_| M("self-signature invalid"))?;
+    let tls_key: [u8; 32] = spki
+        .subject_public_key
+        .data
+        .as_ref()
+        .try_into()
+        .map_err(|_| M("bad key length"))?;
+    cert.verify_signature(None)
+        .map_err(|_| M("self-signature invalid"))?;
     strict_envelope(cert_der, cert.tbs_certificate.as_ref())?;
     if let Ok(Some(bc)) = cert.basic_constraints() {
         if bc.value.ca {
             return Err(M("CA certificates are not accepted"));
         }
     }
-    let (nb, na) = (cert.validity().not_before.timestamp(), cert.validity().not_after.timestamp());
+    let (nb, na) = (
+        cert.validity().not_before.timestamp(),
+        cert.validity().not_after.timestamp(),
+    );
     if nb < 0 || na < nb || (na - nb) as u64 > MAX_VALIDITY_SECS + 2 * CLOCK_SKEW {
         return Err(M("invalid validity period"));
     }
@@ -397,10 +434,20 @@ pub fn extract_claim(cert_der: &[u8], now: u64) -> Result<PeerClaim, PkiError> {
         return Err(PkiError::BadBinding);
     }
     identity::verify_chain(&b.device_id, &b.identity_key, b.key_version, &b.chain)?;
-    if !identity::verify(&b.identity_key, SigContext::TlsBinding, &b.message(), &b.sig) {
+    if !identity::verify(
+        &b.identity_key,
+        SigContext::TlsBinding,
+        &b.message(),
+        &b.sig,
+    ) {
         return Err(PkiError::BadBinding);
     }
-    Ok(PeerClaim { device_id: b.device_id, identity_key: b.identity_key, key_version: b.key_version, not_after: b.not_after })
+    Ok(PeerClaim {
+        device_id: b.device_id,
+        identity_key: b.identity_key,
+        key_version: b.key_version,
+        not_after: b.not_after,
+    })
 }
 
 /// The bytes after the TBS must be exactly `AlgorithmIdentifier{Ed25519}`,
@@ -409,9 +456,14 @@ pub fn extract_claim(cert_der: &[u8], now: u64) -> Result<PeerClaim, PkiError> {
 fn strict_envelope(der: &[u8], tbs: &[u8]) -> Result<(), PkiError> {
     const ALG: [u8; 7] = [0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70];
     const BITSTR: [u8; 3] = [0x03, 0x41, 0x00];
-    let start = (tbs.as_ptr() as usize).checked_sub(der.as_ptr() as usize).ok_or(PkiError::Malformed("layout"))?;
+    let start = (tbs.as_ptr() as usize)
+        .checked_sub(der.as_ptr() as usize)
+        .ok_or(PkiError::Malformed("layout"))?;
     let end = start + tbs.len();
-    if der.get(end..end + 7) != Some(&ALG[..]) || der.get(end + 7..end + 10) != Some(&BITSTR[..]) || der.len() != end + 10 + 64 {
+    if der.get(end..end + 7) != Some(&ALG[..])
+        || der.get(end + 7..end + 10) != Some(&BITSTR[..])
+        || der.len() != end + 10 + 64
+    {
         return Err(PkiError::Malformed("non-canonical certificate envelope"));
     }
     Ok(())
@@ -478,23 +530,40 @@ pub struct GridVerifier {
 
 impl fmt::Debug for GridVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GridVerifier").field("mode", &self.mode).finish()
+        f.debug_struct("GridVerifier")
+            .field("mode", &self.mode)
+            .finish()
     }
 }
 
 impl GridVerifier {
-    fn check(&self, end_entity: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>]) -> Result<PeerClaim, PkiError> {
+    fn check(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+    ) -> Result<PeerClaim, PkiError> {
         let now = self.clock.now();
         let result = (|| {
             if !intermediates.is_empty() {
                 return Err(PkiError::Malformed("certificate chains are not accepted"));
             }
             let claim = extract_claim(end_entity.as_ref(), now)?;
-            decide(self.mode, &self.policy.standing(&claim.device_id, &claim.identity_key))?;
+            decide(
+                self.mode,
+                &self.policy.standing(&claim.device_id, &claim.identity_key),
+            )?;
             Ok(claim)
         })();
         if let Some(a) = &self.audit {
-            let ev = AuditEvent::new(now, "tls.peer_verify", if result.is_ok() { Outcome::Allowed } else { Outcome::Denied });
+            let ev = AuditEvent::new(
+                now,
+                "tls.peer_verify",
+                if result.is_ok() {
+                    Outcome::Allowed
+                } else {
+                    Outcome::Denied
+                },
+            );
             let ev = match &result {
                 Ok(c) => ev.actor(c.device_id),
                 Err(e) => ev.detail(&e.to_string()),
@@ -519,12 +588,26 @@ impl ServerCertVerifier for GridVerifier {
         _ocsp: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        self.check(end_entity, intermediates).map(|_| ServerCertVerified::assertion()).map_err(reject)
+        self.check(end_entity, intermediates)
+            .map(|_| ServerCertVerified::assertion())
+            .map_err(reject)
     }
-    fn verify_tls12_signature(&self, _m: &[u8], _c: &CertificateDer<'_>, _d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::PeerIncompatible(rustls::PeerIncompatible::Tls12NotOffered))
+    fn verify_tls12_signature(
+        &self,
+        _m: &[u8],
+        _c: &CertificateDer<'_>,
+        _d: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::PeerIncompatible(
+            rustls::PeerIncompatible::Tls12NotOffered,
+        ))
     }
-    fn verify_tls13_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls13_signature(
+        &self,
+        m: &[u8],
+        c: &CertificateDer<'_>,
+        d: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls13_signature(m, c, d, &self.algs)
     }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -542,12 +625,26 @@ impl ClientCertVerifier for GridVerifier {
         intermediates: &[CertificateDer<'_>],
         _now: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
-        self.check(end_entity, intermediates).map(|_| ClientCertVerified::assertion()).map_err(reject)
+        self.check(end_entity, intermediates)
+            .map(|_| ClientCertVerified::assertion())
+            .map_err(reject)
     }
-    fn verify_tls12_signature(&self, _m: &[u8], _c: &CertificateDer<'_>, _d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::PeerIncompatible(rustls::PeerIncompatible::Tls12NotOffered))
+    fn verify_tls12_signature(
+        &self,
+        _m: &[u8],
+        _c: &CertificateDer<'_>,
+        _d: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::PeerIncompatible(
+            rustls::PeerIncompatible::Tls12NotOffered,
+        ))
     }
-    fn verify_tls13_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls13_signature(
+        &self,
+        m: &[u8],
+        c: &CertificateDer<'_>,
+        d: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls13_signature(m, c, d, &self.algs)
     }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -584,7 +681,11 @@ fn verifier(ctx: &TransportContext, mode: Mode, p: &CryptoProvider) -> Arc<GridV
 }
 
 /// TLS 1.3 only, mutual authentication mandatory, no resumption, no 0-RTT.
-pub fn build_server_config(cert: &GeneratedCert, ctx: &TransportContext, mode: Mode) -> Result<Arc<rustls::ServerConfig>, PkiError> {
+pub fn build_server_config(
+    cert: &GeneratedCert,
+    ctx: &TransportContext,
+    mode: Mode,
+) -> Result<Arc<rustls::ServerConfig>, PkiError> {
     let p = provider();
     let mut cfg = rustls::ServerConfig::builder_with_provider(p.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -599,7 +700,11 @@ pub fn build_server_config(cert: &GeneratedCert, ctx: &TransportContext, mode: M
     Ok(Arc::new(cfg))
 }
 
-pub fn build_client_config(cert: &GeneratedCert, ctx: &TransportContext, mode: Mode) -> Result<Arc<rustls::ClientConfig>, PkiError> {
+pub fn build_client_config(
+    cert: &GeneratedCert,
+    ctx: &TransportContext,
+    mode: Mode,
+) -> Result<Arc<rustls::ClientConfig>, PkiError> {
     let p = provider();
     let mut cfg = rustls::ClientConfig::builder_with_provider(p.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -668,12 +773,20 @@ impl AuthenticatedPeer {
     }
     #[cfg(test)]
     pub(crate) fn for_tests(device_id: DeviceId, key: [u8; 32], domains: Vec<DomainId>) -> Self {
-        Self { device_id, identity_key: key, key_version: 1, domains }
+        Self {
+            device_id,
+            identity_key: key,
+            key_version: 1,
+            domains,
+        }
     }
 }
 
 /// Claim of a peer in pairing mode (verified cryptographically, *not* trusted).
-pub fn peer_claim(certs: Option<&[CertificateDer<'static>]>, clock: &dyn Clock) -> Result<PeerClaim, PkiError> {
+pub fn peer_claim(
+    certs: Option<&[CertificateDer<'static>]>,
+    clock: &dyn Clock,
+) -> Result<PeerClaim, PkiError> {
     let certs = certs.ok_or(PkiError::Untrusted)?;
     if certs.len() != 1 {
         return Err(PkiError::Malformed("expected exactly one certificate"));

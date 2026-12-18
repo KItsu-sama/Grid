@@ -3,7 +3,10 @@ pub mod broadcast;
 pub mod mdns;
 pub mod peer_cache;
 
-pub use broadcast::{Announcement, DropReason, Hint, HintCache, LocalDiscovery, BROADCAST_INTERVAL, DEFAULT_PORT, MAGIC};
+pub use broadcast::{
+    Announcement, BROADCAST_INTERVAL, DEFAULT_PORT, DropReason, Hint, HintCache, LocalDiscovery,
+    MAGIC,
+};
 pub use peer_cache::{Cache, CacheEntry, CachedFinder};
 
 use crate::pairing::identity::DeviceId;
@@ -31,7 +34,9 @@ pub struct DiscoveryManager {
 
 impl DiscoveryManager {
     pub fn new() -> Self {
-        Self { finders: Vec::new() }
+        Self {
+            finders: Vec::new(),
+        }
     }
 
     pub fn add(&mut self, finder: Box<dyn Finder>) {

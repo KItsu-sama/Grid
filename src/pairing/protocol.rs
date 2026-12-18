@@ -25,7 +25,7 @@
 use crate::authorization::permissions::{FileScope, PermissionSet};
 use crate::crypto::{Transcript, hex_array, random_array};
 use crate::network::tls::PeerClaim;
-use crate::pairing::identity::{self, Identity, PublicIdentity, SigContext, PROTOCOL_VERSION};
+use crate::pairing::identity::{self, Identity, PROTOCOL_VERSION, PublicIdentity, SigContext};
 use crate::pairing::state::{InvalidTransition, PairingEvent, PairingState};
 use crate::pairing::token::PairingToken;
 use crate::pairing::trust::{DomainId, DomainKind};
@@ -174,7 +174,10 @@ impl From<InvalidTransition> for PairingError {
 
 #[derive(Clone, Debug)]
 pub enum Decision {
-    Approve { grants: PermissionSet, scope: FileScope },
+    Approve {
+        grants: PermissionSet,
+        scope: FileScope,
+    },
     Reject,
     /// The user saw different codes on the two devices.
     SasMismatch,
@@ -278,7 +281,16 @@ impl PairingSession {
         now: u64,
         ttl: u64,
     ) -> Result<(Self, Message), PairingError> {
-        let mut s = Self::base(ROLE_INITIATOR, identity, claim, exporter, domain, token, now, ttl)?;
+        let mut s = Self::base(
+            ROLE_INITIATOR,
+            identity,
+            claim,
+            exporter,
+            domain,
+            token,
+            now,
+            ttl,
+        )?;
         s.expect_peer = expect_peer;
         s.expect = Expect::HelloAck;
         let hello = Message::Hello {
@@ -301,7 +313,16 @@ impl PairingSession {
         now: u64,
         ttl: u64,
     ) -> Result<Self, PairingError> {
-        let mut s = Self::base(ROLE_RESPONDER, identity, claim, exporter, domain, token, now, ttl)?;
+        let mut s = Self::base(
+            ROLE_RESPONDER,
+            identity,
+            claim,
+            exporter,
+            domain,
+            token,
+            now,
+            ttl,
+        )?;
         s.expect = Expect::Hello;
         Ok(s)
     }
@@ -338,7 +359,10 @@ impl PairingSession {
     /// Short authentication string, shown once the identity proofs verified.
     /// Derived solely from the authenticated transcript hash.
     pub fn sas(&self) -> Option<String> {
-        if !matches!(self.state, PairingState::AwaitingApproval | PairingState::Paired) {
+        if !matches!(
+            self.state,
+            PairingState::AwaitingApproval | PairingState::Paired
+        ) {
             return None;
         }
         let h = Transcript::new("grid/v1/sas").field(&self.th?).hash();
@@ -365,9 +389,23 @@ impl PairingSession {
         let peer = self.peer.as_ref().ok_or(PairingError::Unexpected)?;
         let nonce_peer = self.nonce_peer.ok_or(PairingError::Unexpected)?;
         let (init, resp, ni, nr, di, dr) = if self.role == ROLE_INITIATOR {
-            (&self.local, peer, self.nonce_local, nonce_peer, &self.local_domain, &self.peer_domain)
+            (
+                &self.local,
+                peer,
+                self.nonce_local,
+                nonce_peer,
+                &self.local_domain,
+                &self.peer_domain,
+            )
         } else {
-            (peer, &self.local, nonce_peer, self.nonce_local, &self.peer_domain, &self.local_domain)
+            (
+                peer,
+                &self.local,
+                nonce_peer,
+                self.nonce_local,
+                &self.peer_domain,
+                &self.local_domain,
+            )
         };
         self.th = Some(
             Transcript::new("grid/v1/pairing")
@@ -389,10 +427,17 @@ impl PairingSession {
     }
 
     fn proof_msg(role: u8, th: &[u8; 32]) -> Vec<u8> {
-        Transcript::new("proof").field(&[role]).field(th).into_bytes()
+        Transcript::new("proof")
+            .field(&[role])
+            .field(th)
+            .into_bytes()
     }
     fn confirm_msg(role: u8, th: &[u8; 32], approve: bool) -> Vec<u8> {
-        Transcript::new("confirm").field(&[role]).field(th).field(&[approve as u8]).into_bytes()
+        Transcript::new("confirm")
+            .field(&[role])
+            .field(th)
+            .field(&[approve as u8])
+            .into_bytes()
     }
     fn peer_role(&self) -> u8 {
         1 - self.role
@@ -403,7 +448,10 @@ impl PairingSession {
         Ok(Message::Proof {
             session_id: self.session_id,
             sig: identity.sign(SigContext::PairingProof, &Self::proof_msg(self.role, &th)),
-            token_mac: self.token.as_ref().map(|t| hex::encode(t.mac(self.role, &th))),
+            token_mac: self
+                .token
+                .as_ref()
+                .map(|t| hex::encode(t.mac(self.role, &th))),
         })
     }
 
@@ -431,10 +479,19 @@ impl PairingSession {
         Ok(())
     }
 
-    fn verify_proof(&mut self, sig: &[u8; 64], token_mac: &Option<String>) -> Result<(), PairingError> {
+    fn verify_proof(
+        &mut self,
+        sig: &[u8; 64],
+        token_mac: &Option<String>,
+    ) -> Result<(), PairingError> {
         let th = self.th.ok_or(PairingError::Unexpected)?;
         let peer = self.peer.as_ref().ok_or(PairingError::Unexpected)?;
-        if !identity::verify(&peer.public_key, SigContext::PairingProof, &Self::proof_msg(self.peer_role(), &th), sig) {
+        if !identity::verify(
+            &peer.public_key,
+            SigContext::PairingProof,
+            &Self::proof_msg(self.peer_role(), &th),
+            sig,
+        ) {
             return Err(PairingError::BadProof);
         }
         if let Some(t) = &self.token {
@@ -480,7 +537,12 @@ impl PairingSession {
 
     /// Process one inbound message; returns messages to send. **Any** error
     /// permanently ends the session (fail closed).
-    pub fn handle(&mut self, identity: &Identity, msg: Message, now: u64) -> Result<Vec<Message>, PairingError> {
+    pub fn handle(
+        &mut self,
+        identity: &Identity,
+        msg: Message,
+        now: u64,
+    ) -> Result<Vec<Message>, PairingError> {
         if self.state.is_terminal() {
             return Err(PairingError::Finished);
         }
@@ -495,7 +557,11 @@ impl PairingSession {
         r
     }
 
-    fn handle_inner(&mut self, identity: &Identity, msg: Message) -> Result<Vec<Message>, PairingError> {
+    fn handle_inner(
+        &mut self,
+        identity: &Identity,
+        msg: Message,
+    ) -> Result<Vec<Message>, PairingError> {
         if matches!(msg, Message::Hello { .. }) == false && msg.session_id() != self.session_id {
             return Err(PairingError::WrongSession);
         }
@@ -505,7 +571,17 @@ impl PairingSession {
                 AbortCode::Expired => Err(PairingError::Expired),
                 _ => Err(PairingError::Unexpected),
             },
-            (Expect::Hello, Message::Hello { proto, session_id, nonce, identity: pid, domain, .. }) => {
+            (
+                Expect::Hello,
+                Message::Hello {
+                    proto,
+                    session_id,
+                    nonce,
+                    identity: pid,
+                    domain,
+                    ..
+                },
+            ) => {
                 self.check_peer_identity(&pid, proto)?;
                 if let Some(d) = &domain {
                     d.validate()?;
@@ -525,7 +601,16 @@ impl PairingSession {
                     domain: self.local_domain.clone(),
                 }])
             }
-            (Expect::HelloAck, Message::HelloAck { proto, nonce, identity: pid, domain, .. }) => {
+            (
+                Expect::HelloAck,
+                Message::HelloAck {
+                    proto,
+                    nonce,
+                    identity: pid,
+                    domain,
+                    ..
+                },
+            ) => {
                 self.check_peer_identity(&pid, proto)?;
                 if let Some(d) = &domain {
                     d.validate()?;
@@ -555,8 +640,17 @@ impl PairingSession {
                     return Err(PairingError::Unexpected); // duplicate
                 }
                 let th = self.th.ok_or(PairingError::Unexpected)?;
-                let pk = self.peer.as_ref().ok_or(PairingError::Unexpected)?.public_key;
-                if !identity::verify(&pk, SigContext::PairingConfirm, &Self::confirm_msg(self.peer_role(), &th, approve), &sig) {
+                let pk = self
+                    .peer
+                    .as_ref()
+                    .ok_or(PairingError::Unexpected)?
+                    .public_key;
+                if !identity::verify(
+                    &pk,
+                    SigContext::PairingConfirm,
+                    &Self::confirm_msg(self.peer_role(), &th, approve),
+                    &sig,
+                ) {
                     return Err(PairingError::BadProof);
                 }
                 self.peer_approved = Some(approve);
@@ -580,23 +674,44 @@ impl PairingSession {
 
     /// The local user's decision after comparing the SAS and reviewing the
     /// peer's identity.
-    pub fn decide(&mut self, identity: &Identity, d: Decision, now: u64) -> Result<Vec<Message>, PairingError> {
+    pub fn decide(
+        &mut self,
+        identity: &Identity,
+        d: Decision,
+        now: u64,
+    ) -> Result<Vec<Message>, PairingError> {
         if self.state != PairingState::AwaitingApproval {
-            return Err(if self.state.is_terminal() { PairingError::Finished } else { PairingError::Unexpected });
+            return Err(if self.state.is_terminal() {
+                PairingError::Finished
+            } else {
+                PairingError::Unexpected
+            });
         }
         if now > self.deadline {
             self.fail(PairingError::Expired);
             return Err(PairingError::Expired);
         }
         let th = self.th.ok_or(PairingError::Unexpected)?;
-        let sign = |approve: bool| identity.sign(SigContext::PairingConfirm, &Self::confirm_msg(self.role, &th, approve));
+        let sign = |approve: bool| {
+            identity.sign(
+                SigContext::PairingConfirm,
+                &Self::confirm_msg(self.role, &th, approve),
+            )
+        };
         match d {
             Decision::SasMismatch => {
                 self.fail(PairingError::SasMismatch);
-                Ok(vec![Message::Abort { session_id: self.session_id, code: AbortCode::Failed }])
+                Ok(vec![Message::Abort {
+                    session_id: self.session_id,
+                    code: AbortCode::Failed,
+                }])
             }
             Decision::Reject => {
-                let m = Message::Confirm { session_id: self.session_id, approve: false, sig: sign(false) };
+                let m = Message::Confirm {
+                    session_id: self.session_id,
+                    approve: false,
+                    sig: sign(false),
+                };
                 self.apply(PairingEvent::LocalReject)?;
                 self.expect = Expect::Nothing;
                 Ok(vec![m])
@@ -605,7 +720,11 @@ impl PairingSession {
                 if self.local_grants.is_some() {
                     return Err(PairingError::Unexpected);
                 }
-                let m = Message::Confirm { session_id: self.session_id, approve: true, sig: sign(true) };
+                let m = Message::Confirm {
+                    session_id: self.session_id,
+                    approve: true,
+                    sig: sign(true),
+                };
                 self.local_grants = Some((grants, scope));
                 self.maybe_complete()?;
                 Ok(vec![m])
@@ -616,7 +735,10 @@ impl PairingSession {
 
 /// Exactly one side offers a domain (it is the Root; the other joins), or both
 /// offer the *same* domain (co-roots). Anything else cannot be paired safely.
-fn check_domains(local: &Option<DomainOffer>, peer: &Option<DomainOffer>) -> Result<(), PairingError> {
+fn check_domains(
+    local: &Option<DomainOffer>,
+    peer: &Option<DomainOffer>,
+) -> Result<(), PairingError> {
     match (local, peer) {
         (Some(a), Some(b)) if a.id == b.id && a.kind == b.kind => Ok(()),
         (Some(_), Some(_)) => Err(PairingError::DomainConflict),

@@ -15,10 +15,14 @@
 //!   * every session has a deadline; every token is single-use, session-bound,
 //!     capped in lifetime and attempts, and burned on any outcome.
 
-use super::protocol::{AbortCode, Decision, DomainOffer, Message, PairingError, PairingSession, SessionId};
+use super::protocol::{
+    AbortCode, Decision, DomainOffer, Message, PairingError, PairingSession, SessionId,
+};
 use super::ratelimit::{Backoff, KeyedLimiter};
 use super::token::{MAX_TOKEN_TTL, PairingToken};
-use super::trust::{ApprovalRequest, DomainId, DomainRole, PeerStanding, TrustError, TrustStatus, TrustStore};
+use super::trust::{
+    ApprovalRequest, DomainId, DomainRole, PeerStanding, TrustError, TrustStatus, TrustStore,
+};
 use crate::audit::{AuditEvent, AuditSink, Outcome};
 use crate::authorization::permissions::PermissionSet;
 use crate::crypto::Clock;
@@ -92,7 +96,10 @@ pub enum AdmitError {
 pub enum Event {
     None,
     /// Both users approved and the trust store was updated and persisted.
-    Paired { peer: DeviceId, domain: DomainId },
+    Paired {
+        peer: DeviceId,
+        domain: DomainId,
+    },
     Rejected,
     Failed(AdmitError),
 }
@@ -170,7 +177,15 @@ impl PairingManager {
             backoff: Backoff::new(cfg.backoff_base, cfg.backoff_max, 1024),
             offered_domain: None,
         };
-        Self { identity, trust, clock, audit, cfg, persist, inner: Mutex::new(inner) }
+        Self {
+            identity,
+            trust,
+            clock,
+            audit,
+            cfg,
+            persist,
+            inner: Mutex::new(inner),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -191,7 +206,12 @@ impl PairingManager {
     pub fn open_window(&self, secs: u64) -> u64 {
         let until = self.clock.now() + secs.clamp(1, self.cfg.max_window);
         self.lock().window_until = until;
-        self.log("pairing.window_open", Outcome::Info, None, &format!("until {until}"));
+        self.log(
+            "pairing.window_open",
+            Outcome::Info,
+            None,
+            &format!("until {until}"),
+        );
         until
     }
     pub fn close_window(&self) {
@@ -207,7 +227,11 @@ impl PairingManager {
         if let Some(d) = domain {
             let t = self.trust.read().map_err(|_| TrustError::NotAuthorized)?;
             let info = t.domain(&d).ok_or(TrustError::UnknownDomain)?;
-            if !info.roots.iter().any(|r| r.device_id == self.identity.device_id()) {
+            if !info
+                .roots
+                .iter()
+                .any(|r| r.device_id == self.identity.device_id())
+            {
                 return Err(TrustError::NotAuthorized);
             }
         }
@@ -219,7 +243,11 @@ impl PairingManager {
         let d = g.offered_domain?;
         let t = self.trust.read().ok()?;
         let info = t.domain(&d)?;
-        Some(DomainOffer { id: info.id, name: info.name.clone(), kind: info.kind })
+        Some(DomainOffer {
+            id: info.id,
+            name: info.name.clone(),
+            kind: info.kind,
+        })
     }
 
     /// Create a single-use token (QR: 128-bit; `short`: 40-bit manual code).
@@ -230,12 +258,34 @@ impl PairingManager {
         if g.tokens.len() >= self.cfg.max_tokens {
             return None;
         }
-        let token = if short { PairingToken::generate_code() } else { PairingToken::generate_qr() };
-        let ttl = if short { self.cfg.token_ttl.min(120) } else { self.cfg.token_ttl }.min(MAX_TOKEN_TTL);
+        let token = if short {
+            PairingToken::generate_code()
+        } else {
+            PairingToken::generate_qr()
+        };
+        let ttl = if short {
+            self.cfg.token_ttl.min(120)
+        } else {
+            self.cfg.token_ttl
+        }
+        .min(MAX_TOKEN_TTL);
         let expires = now + ttl;
-        g.tokens.insert(token.id(), TokenEntry { token: token.clone(), expires, failures: 0, bound: None });
+        g.tokens.insert(
+            token.id(),
+            TokenEntry {
+                token: token.clone(),
+                expires,
+                failures: 0,
+                bound: None,
+            },
+        );
         drop(g);
-        self.log("pairing.token_created", Outcome::Info, None, &format!("fp {}", token.fingerprint()));
+        self.log(
+            "pairing.token_created",
+            Outcome::Info,
+            None,
+            &format!("fp {}", token.fingerprint()),
+        );
         Some((token, expires))
     }
 
@@ -243,7 +293,10 @@ impl PairingManager {
 
     fn pending_counts(g: &Inner, src: &IpAddr) -> (usize, usize) {
         let live = g.sessions.values().filter(|e| !e.s.state().is_terminal());
-        (live.clone().count(), live.filter(|e| e.source == *src).count())
+        (
+            live.clone().count(),
+            live.filter(|e| e.source == *src).count(),
+        )
     }
 
     /// Begin pairing with a device we dialled (QR scan, manual Device ID, ...).
@@ -264,10 +317,27 @@ impl PairingManager {
         }
         let offer = self.domain_offer(&g);
         let token_id = token.as_ref().map(|t| t.id());
-        let (s, hello) = PairingSession::initiator(&self.identity, claim, exporter, offer, token, expect, now, self.cfg.session_ttl)
-            .map_err(AdmitError::Pairing)?;
+        let (s, hello) = PairingSession::initiator(
+            &self.identity,
+            claim,
+            exporter,
+            offer,
+            token,
+            expect,
+            now,
+            self.cfg.session_ttl,
+        )
+        .map_err(AdmitError::Pairing)?;
         let sid = s.session_id();
-        g.sessions.insert(sid, Entry { s, source: peer_addr, token_id, reapprove: false });
+        g.sessions.insert(
+            sid,
+            Entry {
+                s,
+                source: peer_addr,
+                token_id,
+                reapprove: false,
+            },
+        );
         drop(g);
         self.log("pairing.outbound_started", Outcome::Info, expect, "");
         Ok((sid, hello))
@@ -289,14 +359,29 @@ impl PairingManager {
         if let Message::Hello { token_id, .. } = &msg {
             if g.sessions.contains_key(&sid) {
                 // duplicate Hello for a live session: protocol violation, burn it
-                return Ok(self.finish_err(&mut g, sid, AdmitError::Pairing(PairingError::Unexpected), now));
+                return Ok(self.finish_err(
+                    &mut g,
+                    sid,
+                    AdmitError::Pairing(PairingError::Unexpected),
+                    now,
+                ));
             }
             if g.backoff.is_blocked(&source, now) {
-                self.log("pairing.denied", Outcome::Denied, Some(claim.device_id), "backoff");
+                self.log(
+                    "pairing.denied",
+                    Outcome::Denied,
+                    Some(claim.device_id),
+                    "backoff",
+                );
                 return Err(AdmitError::Backoff);
             }
             if !g.limiter.allow(&source, now) {
-                self.log("pairing.denied", Outcome::Denied, Some(claim.device_id), "rate limited");
+                self.log(
+                    "pairing.denied",
+                    Outcome::Denied,
+                    Some(claim.device_id),
+                    "rate limited",
+                );
                 return Err(AdmitError::RateLimited);
             }
             // admission: token fingerprint (live, unused) or an open window
@@ -305,48 +390,98 @@ impl PairingManager {
             if let Some(hex_id) = token_id {
                 let id: Option<[u8; 8]> = hex::decode(hex_id).ok().and_then(|v| v.try_into().ok());
                 match id.and_then(|i| g.tokens.get(&i).map(|t| (i, t))) {
-                    Some((i, t)) if now < t.expires && t.bound.is_none() && t.failures < self.cfg.max_token_failures => {
+                    Some((i, t))
+                        if now < t.expires
+                            && t.bound.is_none()
+                            && t.failures < self.cfg.max_token_failures =>
+                    {
                         tok = Some(t.token.clone());
                         tid = Some(i);
                     }
                     _ => {
                         g.backoff.record_failure(&source, now);
-                        self.log("pairing.denied", Outcome::Denied, Some(claim.device_id), "bad token");
+                        self.log(
+                            "pairing.denied",
+                            Outcome::Denied,
+                            Some(claim.device_id),
+                            "bad token",
+                        );
                         return Err(AdmitError::BadToken);
                     }
                 }
             } else if now >= g.window_until {
-                self.log("pairing.denied", Outcome::Denied, Some(claim.device_id), "closed");
+                self.log(
+                    "pairing.denied",
+                    Outcome::Denied,
+                    Some(claim.device_id),
+                    "closed",
+                );
                 return Err(AdmitError::Closed);
             }
             let (total, per) = Self::pending_counts(&g, &source);
             if total >= self.cfg.max_pending_total || per >= self.cfg.max_pending_per_source {
-                self.log("pairing.denied", Outcome::Denied, Some(claim.device_id), "busy");
+                self.log(
+                    "pairing.denied",
+                    Outcome::Denied,
+                    Some(claim.device_id),
+                    "busy",
+                );
                 return Err(AdmitError::Busy);
             }
             let offer = self.domain_offer(&g);
-            let s = PairingSession::responder(&self.identity, claim, exporter, offer, tok, now, self.cfg.session_ttl)
-                .map_err(AdmitError::Pairing)?;
+            let s = PairingSession::responder(
+                &self.identity,
+                claim,
+                exporter,
+                offer,
+                tok,
+                now,
+                self.cfg.session_ttl,
+            )
+            .map_err(AdmitError::Pairing)?;
             // bind under the id the initiator will choose: done after Hello is processed
             let tmp_sid = s.session_id();
-            g.sessions.insert(tmp_sid, Entry { s, source, token_id: tid, reapprove: false });
+            g.sessions.insert(
+                tmp_sid,
+                Entry {
+                    s,
+                    source,
+                    token_id: tid,
+                    reapprove: false,
+                },
+            );
             return Ok(self.drive(&mut g, tmp_sid, msg, now, true));
         }
 
         let Some(e) = g.sessions.get(&sid) else {
             return Err(AdmitError::UnknownSession);
         };
-        if e.source != source || e.s.claim().device_id != claim.device_id || e.s.claim().identity_key != claim.identity_key {
+        if e.source != source
+            || e.s.claim().device_id != claim.device_id
+            || e.s.claim().identity_key != claim.identity_key
+        {
             return Err(AdmitError::WrongPeer);
         }
         Ok(self.drive(&mut g, sid, msg, now, false))
     }
 
     /// Run a message through the session and post-process the result.
-    fn drive(&self, g: &mut Inner, key: SessionId, msg: Message, now: u64, rekey: bool) -> Dispatch {
+    fn drive(
+        &self,
+        g: &mut Inner,
+        key: SessionId,
+        msg: Message,
+        now: u64,
+        rekey: bool,
+    ) -> Dispatch {
         let r = match g.sessions.get_mut(&key) {
             Some(e) => e.s.handle(&self.identity, msg, now),
-            None => return Dispatch { out: vec![], event: Event::Failed(AdmitError::UnknownSession) },
+            None => {
+                return Dispatch {
+                    out: vec![],
+                    event: Event::Failed(AdmitError::UnknownSession),
+                };
+            }
         };
         // Responder sessions are created under a temporary id; re-key to the initiator's.
         let mut key = key;
@@ -363,13 +498,24 @@ impl PairingManager {
         }
         match r {
             Ok(out) => {
-                let paired = g.sessions.get(&key).map(|e| e.s.state()) == Some(PairingState::Paired);
-                if paired { self.complete(g, key, out, now) } else { Dispatch { out, event: Event::None } }
+                let paired =
+                    g.sessions.get(&key).map(|e| e.s.state()) == Some(PairingState::Paired);
+                if paired {
+                    self.complete(g, key, out, now)
+                } else {
+                    Dispatch {
+                        out,
+                        event: Event::None,
+                    }
+                }
             }
             Err(PairingError::PeerRejected) => {
                 self.retire(g, key);
                 self.log("pairing.rejected_by_peer", Outcome::Denied, None, "");
-                Dispatch { out: vec![], event: Event::Rejected }
+                Dispatch {
+                    out: vec![],
+                    event: Event::Rejected,
+                }
             }
             Err(e) => self.finish_err(g, key, AdmitError::Pairing(e), now),
         }
@@ -377,7 +523,11 @@ impl PairingManager {
 
     fn finish_err(&self, g: &mut Inner, sid: SessionId, err: AdmitError, now: u64) -> Dispatch {
         let (src, who, tfail) = match g.sessions.get(&sid) {
-            Some(e) => (Some(e.source), Some(e.s.claim().device_id), e.s.token_failed()),
+            Some(e) => (
+                Some(e.source),
+                Some(e.s.claim().device_id),
+                e.s.token_failed(),
+            ),
             None => (None, None, false),
         };
         if let Some(src) = src {
@@ -392,7 +542,13 @@ impl PairingManager {
         }
         self.retire(g, sid);
         self.log("pairing.failed", Outcome::Denied, who, &err.to_string());
-        Dispatch { out: vec![Message::Abort { session_id: sid, code: AbortCode::Failed }], event: Event::Failed(err) }
+        Dispatch {
+            out: vec![Message::Abort {
+                session_id: sid,
+                code: AbortCode::Failed,
+            }],
+            event: Event::Failed(err),
+        }
     }
 
     /// Remove a finished session and burn its token (single use, always).
@@ -411,23 +567,53 @@ impl PairingManager {
         let reapprove = g.sessions.get(&sid).map(|e| e.reapprove).unwrap_or(false);
         let Some(o) = outcome else {
             self.retire(g, sid);
-            return Dispatch { out, event: Event::Failed(AdmitError::Pairing(PairingError::Transition)) };
+            return Dispatch {
+                out,
+                event: Event::Failed(AdmitError::Pairing(PairingError::Transition)),
+            };
         };
         let res = self.apply_outcome(&o, reapprove, now);
         self.retire(g, sid);
         match res {
             Ok(domain) => {
-                self.log("pairing.paired", Outcome::Allowed, Some(o.peer.device_id), &format!("domain {}", domain));
-                Dispatch { out, event: Event::Paired { peer: o.peer.device_id, domain } }
+                self.log(
+                    "pairing.paired",
+                    Outcome::Allowed,
+                    Some(o.peer.device_id),
+                    &format!("domain {}", domain),
+                );
+                Dispatch {
+                    out,
+                    event: Event::Paired {
+                        peer: o.peer.device_id,
+                        domain,
+                    },
+                }
             }
             Err(e) => {
-                self.log("pairing.apply_failed", Outcome::Denied, Some(o.peer.device_id), &e.to_string());
-                Dispatch { out: vec![Message::Abort { session_id: sid, code: AbortCode::Failed }], event: Event::Failed(e) }
+                self.log(
+                    "pairing.apply_failed",
+                    Outcome::Denied,
+                    Some(o.peer.device_id),
+                    &e.to_string(),
+                );
+                Dispatch {
+                    out: vec![Message::Abort {
+                        session_id: sid,
+                        code: AbortCode::Failed,
+                    }],
+                    event: Event::Failed(e),
+                }
             }
         }
     }
 
-    fn apply_outcome(&self, o: &super::protocol::Outcome, reapprove: bool, now: u64) -> Result<DomainId, AdmitError> {
+    fn apply_outcome(
+        &self,
+        o: &super::protocol::Outcome,
+        reapprove: bool,
+        now: u64,
+    ) -> Result<DomainId, AdmitError> {
         let mut guard = self.trust.write().map_err(|_| AdmitError::Persist)?;
         let mut next = guard.clone();
         let domain = match (&o.local_domain, &o.peer_domain) {
@@ -449,12 +635,14 @@ impl PairingManager {
             }
             // I join the peer's domain; the peer is its root.
             (None, Some(d)) => {
-                next.pin_root(d.id, &d.name, d.kind, &o.peer, o.grants.clone(), false, now).map_err(AdmitError::Trust)?;
+                next.pin_root(d.id, &d.name, d.kind, &o.peer, o.grants.clone(), false, now)
+                    .map_err(AdmitError::Trust)?;
                 d.id
             }
             // Co-roots of the same domain.
             (Some(d), Some(_)) => {
-                next.pin_root(d.id, &d.name, d.kind, &o.peer, o.grants.clone(), true, now).map_err(AdmitError::Trust)?;
+                next.pin_root(d.id, &d.name, d.kind, &o.peer, o.grants.clone(), true, now)
+                    .map_err(AdmitError::Trust)?;
                 d.id
             }
             (None, None) => return Err(AdmitError::Pairing(PairingError::DomainConflict)),
@@ -480,7 +668,11 @@ impl PairingManager {
                 let peer = e.s.peer()?.clone();
                 let previously_revoked = trust
                     .as_ref()
-                    .map(|t| t.records().any(|r| r.device_id == peer.device_id && r.status == TrustStatus::Revoked))
+                    .map(|t| {
+                        t.records().any(|r| {
+                            r.device_id == peer.device_id && r.status == TrustStatus::Revoked
+                        })
+                    })
                     .unwrap_or(false);
                 Some(PendingView {
                     session_id: e.s.session_id(),
@@ -497,7 +689,12 @@ impl PairingManager {
     }
 
     /// The user's decision on a pending session.
-    pub fn decide(&self, sid: SessionId, d: Decision, reapprove_revoked: bool) -> Result<Dispatch, AdmitError> {
+    pub fn decide(
+        &self,
+        sid: SessionId,
+        d: Decision,
+        reapprove_revoked: bool,
+    ) -> Result<Dispatch, AdmitError> {
         let now = self.clock.now();
         let mut g = self.lock();
         let Some(e) = g.sessions.get_mut(&sid) else {
@@ -519,18 +716,44 @@ impl PairingManager {
                             self.retire(&mut g, sid);
                             return Err(AdmitError::Pairing(PairingError::Transition));
                         };
-                        let res = self.apply_outcome(&o, reapprove_revoked || g.sessions.get(&sid).map(|e| e.reapprove).unwrap_or(false), now);
+                        let res = self.apply_outcome(
+                            &o,
+                            reapprove_revoked
+                                || g.sessions.get(&sid).map(|e| e.reapprove).unwrap_or(false),
+                            now,
+                        );
                         self.retire(&mut g, sid);
                         match res {
                             Ok(domain) => {
-                                self.log("pairing.paired", Outcome::Allowed, Some(o.peer.device_id), "");
-                                Ok(Dispatch { out, event: Event::Paired { peer: o.peer.device_id, domain } })
+                                self.log(
+                                    "pairing.paired",
+                                    Outcome::Allowed,
+                                    Some(o.peer.device_id),
+                                    "",
+                                );
+                                Ok(Dispatch {
+                                    out,
+                                    event: Event::Paired {
+                                        peer: o.peer.device_id,
+                                        domain,
+                                    },
+                                })
                             }
-                            Err(e) => Ok(Dispatch { out: vec![Message::Abort { session_id: sid, code: AbortCode::Failed }], event: Event::Failed(e) }),
+                            Err(e) => Ok(Dispatch {
+                                out: vec![Message::Abort {
+                                    session_id: sid,
+                                    code: AbortCode::Failed,
+                                }],
+                                event: Event::Failed(e),
+                            }),
                         }
                     }
                     Some(s) if s.is_terminal() => {
-                        let ev = if is_approve { Event::None } else { Event::Rejected };
+                        let ev = if is_approve {
+                            Event::None
+                        } else {
+                            Event::Rejected
+                        };
                         let sas_mismatch = s == PairingState::Failed;
                         if sas_mismatch {
                             // The user saw different codes: possible MITM. Slow this source down.
@@ -539,24 +762,37 @@ impl PairingManager {
                             }
                         }
                         self.retire(&mut g, sid);
-                        self.log(if sas_mismatch { "pairing.sas_mismatch" } else { "pairing.rejected" }, Outcome::Denied, None, "");
+                        self.log(
+                            if sas_mismatch {
+                                "pairing.sas_mismatch"
+                            } else {
+                                "pairing.rejected"
+                            },
+                            Outcome::Denied,
+                            None,
+                            "",
+                        );
                         Ok(Dispatch { out, event: ev })
                     }
                     // approved locally, waiting for the peer's signed confirmation
-                    _ => {
-                        Ok(Dispatch { out, event: Event::None })
-                    }
+                    _ => Ok(Dispatch {
+                        out,
+                        event: Event::None,
+                    }),
                 }
             }
         }
     }
 
     fn sweep_locked(&self, g: &mut Inner, now: u64) {
-        g.tokens.retain(|_, t| now < t.expires && t.failures < self.cfg.max_token_failures);
+        g.tokens
+            .retain(|_, t| now < t.expires && t.failures < self.cfg.max_token_failures);
         let expired: Vec<SessionId> = g
             .sessions
             .iter_mut()
-            .filter_map(|(id, e)| (e.s.expire_if_due(now) || e.s.state().is_terminal()).then_some(*id))
+            .filter_map(|(id, e)| {
+                (e.s.expire_if_due(now) || e.s.state().is_terminal()).then_some(*id)
+            })
             .collect();
         for id in expired {
             self.retire(g, id);
@@ -570,13 +806,20 @@ impl PairingManager {
     }
 
     pub fn pending_count(&self) -> usize {
-        self.lock().sessions.values().filter(|e| !e.s.state().is_terminal()).count()
+        self.lock()
+            .sessions
+            .values()
+            .filter(|e| !e.s.state().is_terminal())
+            .count()
     }
     pub fn token_count(&self) -> usize {
         self.lock().tokens.len()
     }
     pub fn standing_of(&self, id: &DeviceId, key: &[u8; 32]) -> PeerStanding {
-        self.trust.read().map(|t| t.standing(id, key)).unwrap_or(PeerStanding::Unknown)
+        self.trust
+            .read()
+            .map(|t| t.standing(id, key))
+            .unwrap_or(PeerStanding::Unknown)
     }
     pub fn identity(&self) -> &Arc<Identity> {
         &self.identity

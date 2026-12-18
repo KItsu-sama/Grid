@@ -118,7 +118,11 @@ mod tests {
     }
 
     fn auth_for(c: &Connection) -> AuthenticatedPeer {
-        AuthenticatedPeer::for_tests(c.peer.device_id, c.peer.public_key, vec![DomainId::generate()])
+        AuthenticatedPeer::for_tests(
+            c.peer.device_id,
+            c.peer.public_key,
+            vec![DomainId::generate()],
+        )
     }
 
     #[test]
@@ -142,10 +146,7 @@ mod tests {
 
     #[test]
     fn heartbeat_timeout() {
-        let mut c = test_conn().with_heartbeat(
-            Duration::from_secs(5),
-            Duration::from_millis(10),
-        );
+        let mut c = test_conn().with_heartbeat(Duration::from_secs(5), Duration::from_millis(10));
         let a = auth_for(&c);
         c.on_connected(&a);
         assert!(c.is_alive());

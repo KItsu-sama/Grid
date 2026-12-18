@@ -26,6 +26,7 @@ pub enum SyncState {
     Checking,
     Downloading,
     Verifying,
+    AwaitingConfirmation,
     Applying,
     Failed,
 }

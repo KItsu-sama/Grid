@@ -47,7 +47,10 @@ pub struct HeartbeatConfig {
 
 impl Default for HeartbeatConfig {
     fn default() -> Self {
-        Self { interval_secs: 5, timeout_secs: 15 }
+        Self {
+            interval_secs: 5,
+            timeout_secs: 15,
+        }
     }
 }
 
@@ -61,7 +64,10 @@ pub struct DiscoveryConfig {
 
 impl Default for DiscoveryConfig {
     fn default() -> Self {
-        Self { port: crate::discovery::DEFAULT_PORT, broadcast_interval_secs: 30 }
+        Self {
+            port: crate::discovery::DEFAULT_PORT,
+            broadcast_interval_secs: 30,
+        }
     }
 }
 
@@ -124,10 +130,10 @@ impl Config {
     }
 
     pub fn load_with(args: &CliArgs) -> Result<Self, ConfigError> {
-        let path = args
-            .config
-            .clone()
-            .or_else(|| crate::storage::files::GridPaths::default_for_user().map(|p| p.config_dir.join("config.toml")));
+        let path = args.config.clone().or_else(|| {
+            crate::storage::files::GridPaths::default_for_user()
+                .map(|p| p.config_dir.join("config.toml"))
+        });
         let mut cfg = match path.as_deref() {
             Some(p) if p.exists() => Self::from_file(p)?,
             _ => Config::default(),
@@ -165,7 +171,10 @@ impl Config {
             return Err(I("heartbeat.interval_secs", "must be 1..=300"));
         }
         if h.timeout_secs <= h.interval_secs || h.timeout_secs > 3600 {
-            return Err(I("heartbeat.timeout_secs", "must exceed the interval and be <= 3600"));
+            return Err(I(
+                "heartbeat.timeout_secs",
+                "must exceed the interval and be <= 3600",
+            ));
         }
         let d = &self.discovery;
         if d.port < 1024 {
@@ -250,9 +259,23 @@ mod tests {
 
     #[test]
     fn cli_overrides_are_validated_too() {
-        let args = CliArgs::try_parse_from(["grid", "--discovery-port", "21027", "--config", "/nonexistent/x.toml"]).unwrap();
+        let args = CliArgs::try_parse_from([
+            "grid",
+            "--discovery-port",
+            "21027",
+            "--config",
+            "/nonexistent/x.toml",
+        ])
+        .unwrap();
         assert!(Config::load_with(&args).is_err());
-        let args = CliArgs::try_parse_from(["grid", "--config", "/nonexistent/x.toml", "--heartbeat-interval", "7"]).unwrap();
+        let args = CliArgs::try_parse_from([
+            "grid",
+            "--config",
+            "/nonexistent/x.toml",
+            "--heartbeat-interval",
+            "7",
+        ])
+        .unwrap();
         assert_eq!(Config::load_with(&args).unwrap().heartbeat.interval_secs, 7);
     }
 
